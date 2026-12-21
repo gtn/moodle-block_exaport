@@ -53,6 +53,9 @@ class api {
         $comments->close();
         $DB->delete_records('block_exaportitemcomm', array('userid' => $userid));
         $DB->delete_records('block_exaportitemshar', array('userid' => $userid));
+        foreach ($DB->get_fieldset_select('block_exaportview', 'id', 'userid = ?', [$userid]) as $viewid) {
+            view_helper::delete_editor_files($userid, $viewid);
+        }
         $DB->delete_records('block_exaportview', array('userid' => $userid));
         $DB->delete_records('block_exaportviewshar', array('userid' => $userid));
 

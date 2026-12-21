@@ -17,6 +17,7 @@
 
 namespace block_exaport\privacy;
 
+use block_exaport\view_helper;
 use context;
 use context_user;
 use core_privacy\local\metadata\collection;
@@ -296,7 +297,7 @@ class provider implements
     public static function export_resume_list_data(&$resume, $list_name, $subcontext_name, $file_area_name, $resume_context, $user) {
         $clean_props = ['id', 'resume_id', 'resumeid', 'sorting'];
         $file_area_name_editor = str_replace('resume_', 'resume_editor_', $file_area_name);
-        if ($resume->{$list_name}) {
+        if (!empty($resume->{$list_name})) {
             if (is_array($resume->{$list_name})) {
                 $i = 1;
                 foreach ($resume->{$list_name} as $item_id => $item) {
@@ -390,7 +391,12 @@ class provider implements
                             'timecreated' => transform::datetime($contentblock->timecreated),
                             'timemodified' => transform::datetime($contentblock->timemodified),
                         ];
-                        $blockpath = [$blockcontext, (string)$contentblock->id];
+                        // Moodle prefixes numeric directories with '_' when writing the archive.
+                        $blockpath = [$blockcontext, '_' . $contentblock->id];
+                        if ($contentblock->type === 'text') {
+                            $blockdata->content = $writer->rewrite_pluginfile_urls($blockpath, 'block_exaport',
+                                'item_content_text', $contentblock->id, $blockdata->content);
+                        }
                         $writer->export_data($blockpath, $blockdata)
                             ->export_area_files(
                                 $blockpath,
@@ -494,7 +500,10 @@ class provider implements
         $badges = block_exaport_get_all_user_badges($user->id);
         $resume = block_exaport_get_resume_params($user->id, true);
 
-        // views
+        // Collections and their editor files belong to the owner's user context.
+        $viewcontext = context_user::instance($user->id);
+        $viewpath = ['Exabis ePortfolio/Views'];
+        $writer = writer::with_context($viewcontext);
         $views = $DB->get_records("block_exaportview", ['userid' => $user->id]);
         $viewsArr = array();
         $copyProps = ['name', 'description', 'shareall', 'externaccess'];
@@ -506,11 +515,10 @@ class provider implements
                 }
             }
             if ($view_entry->description) {
-                // files and HTML format
-                $writer = writer::with_context($resume_context);
-                $view_entry->description = $writer->rewrite_pluginfile_urls(['Exabis ePortfolio/Views'], 'block_exaport', 'view', $view->id, $view_entry->description);
+                $view_entry->description = $writer->rewrite_pluginfile_urls($viewpath, 'block_exaport', 'view',
+                    $view->id, $view_entry->description);
                 $view_entry->description = format_text($view_entry->description, FORMAT_HTML);
-                $writer->export_area_files(['Exabis ePortfolio/Views'], 'block_exaport', 'view', $view->id);
+                $writer->export_area_files($viewpath, 'block_exaport', 'view', $view->id);
             }
             $view_entry->timemodified = transform::datetime(@$view->timemodified);
             // add blocks
@@ -519,6 +527,17 @@ class provider implements
                                 FROM {block_exaportviewblock} b
                                   WHERE b.viewid = ?
                                 ORDER BY b.positionx, b.positiony', array($view->id));
+            // The same area can contain unused copies of Personal Information files.
+            $paths = \block_exaport\local\editor_files::text_paths($all_blocks);
+            if ($paths) {
+                $files = get_file_storage()->get_area_files($viewcontext->id, 'block_exaport', 'view_content',
+                    $view->id, 'id', false);
+                foreach ($files as $file) {
+                    if (isset($paths[$file->get_filepath() . $file->get_filename()]) && !$file->is_external_file()) {
+                        $writer->export_file($viewpath, $file);
+                    }
+                }
+            }
             foreach ($all_blocks as &$block) {
                 $block_entry = new stdClass();
                 $block_entry->content = '';
@@ -749,6 +768,10 @@ class provider implements
 
                         break;
                     case 'text':
+                        $text = $writer->rewrite_pluginfile_urls($viewpath, 'block_exaport', 'view_content',
+                            $view->id, $block->text);
+                        $block_entry->content = format_text($text, FORMAT_HTML);
+                        break;
                     default:
                         $block_entry->content .= format_text($block->text, FORMAT_HTML);
                         break;
@@ -773,10 +796,9 @@ class provider implements
         }
         if ($viewsArr) {
             $viewsArr = array('views' => $viewsArr);
-            $contextdata = helper::get_context_data($context, $user);
+            $contextdata = helper::get_context_data($viewcontext, $user);
             $contextdata = (object)array_merge((array)$contextdata, $viewsArr);
-            $writer = writer::with_context($context);
-            $writer->export_data(['Exabis ePortfolio/Views'], $contextdata);
+            $writer->export_data($viewpath, $contextdata);
         }
 
         // comments to artifacts
@@ -976,6 +998,7 @@ class provider implements
             // views
             $views = $DB->get_records('block_exaportview', ['userid' => $userid]);
             foreach ($views as $view) {
+                view_helper::delete_editor_files($view->userid, $view->id);
                 self::delete_view_data($view->id);
             }
             $DB->delete_records('block_exaportview', ['userid' => $userid]);
@@ -1027,6 +1050,7 @@ class provider implements
         $DB->delete_records_select('block_exaportitemshar', $select, $params);
         self::delete_comments_select($select, $params);
         foreach ($DB->get_records_select('block_exaportview', $select, $params) as $view) {
+            view_helper::delete_editor_files($view->userid, $view->id);
             self::delete_view_data($view->id);
         }
         $DB->delete_records_select('block_exaportview', $select, $params);

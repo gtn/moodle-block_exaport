@@ -39,4 +39,90 @@ final class editor_files {
         }
         return rawurldecode($url->get_slashargument()) ?: ($url->get_param('file') ?? '');
     }
+
+    /**
+     * Find local files in the same cleaned HTML we display. A draft can contain
+     * files removed from the text and older Personal Information attachments.
+     *
+     * @param string $html Stored editor text.
+     * @param string $filearea Collection description or Collection/Page block content.
+     * @return array The body and its file references grouped by file path.
+     */
+    private static function references(string $html, string $filearea): array {
+        $body = self::body(clean_text($html, FORMAT_HTML));
+        $files = [];
+        $attributes = ['img' => 'src'];
+        if ($filearea === 'view_content' || $filearea === 'item_content_text') {
+            // Older text blocks also support file links and embedded media.
+            $attributes += ['a' => 'href', 'audio' => 'src', 'video' => 'src', 'source' => 'src', 'track' => 'src'];
+        }
+        foreach ($attributes as $tag => $attribute) {
+            foreach ($body->getElementsByTagName($tag) as $element) {
+                $src = $element->getAttribute($attribute);
+                if (str_starts_with($src, '@@PLUGINFILE@@/')) {
+                    $path = substr(parse_url($src, PHP_URL_PATH), strlen('@@PLUGINFILE@@'));
+                    $files[rawurldecode($path)][] = [$element, $attribute];
+                }
+            }
+        }
+        return [$body, $files];
+    }
+
+    /**
+     * Collect Text block references separately from Personal Information in the same file area.
+     *
+     * @param array $blocks Collection blocks with stored editor URLs.
+     * @return array File paths keyed by their decoded name, including the leading slash.
+     */
+    public static function text_paths(array $blocks): array {
+        $paths = [];
+        foreach ($blocks as $block) {
+            if (($block->type ?? '') === 'text' && str_contains($block->text ?? '', '@@PLUGINFILE@@/')) {
+                [, $files] = self::references($block->text, 'view_content');
+                $paths += array_fill_keys(array_keys($files), true);
+            }
+        }
+        return $paths;
+    }
+
+    /** Require a real reference in the displayed HTML. An image tag cannot grant access to another file type. */
+    public static function references_file(string $html, \stored_file $file): bool {
+        if (!str_contains($html, '@@PLUGINFILE@@/')) {
+            return false;
+        }
+        [, $files] = self::references($html, $file->get_filearea());
+        $path = $file->get_filepath() . $file->get_filename();
+        foreach ($files[$path] ?? [] as [$element]) {
+            if ($element->tagName !== 'img' || $file->is_valid_image()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Rewrite only local file references. Never append a sharing grant to an external URL or arbitrary attribute. */
+    public static function rewrite(string $html, \context_user $context, string $filearea,
+            string $access, int $viewid = 0): string {
+        [$body, $files] = self::references($html, $filearea);
+        foreach ($files as $path => $elements) {
+            foreach ($elements as [$element, $attribute]) {
+                $url = \moodle_url::make_pluginfile_url($context->id, 'block_exaport', $filearea, null,
+                    '/' . $access . '/', substr($path, 1));
+                if ($viewid) {
+                    $url->param('viewid', $viewid);
+                }
+                if ($attribute === 'href') {
+                    // Preserve download links and document anchors without copying access parameters.
+                    $source = $element->getAttribute($attribute);
+                    $url->set_anchor(parse_url($source, PHP_URL_FRAGMENT));
+                    parse_str(parse_url($source, PHP_URL_QUERY) ?? '', $params);
+                    if (($params['forcedownload'] ?? '') === '1') {
+                        $url->param('forcedownload', 1);
+                    }
+                }
+                $element->setAttribute($attribute, $url->out(false));
+            }
+        }
+        return self::html($body);
+    }
 }

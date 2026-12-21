@@ -17,6 +17,8 @@
 
 namespace block_exaport;
 
+use block_exaport\local\editor_files;
+
 defined('MOODLE_INTERNAL') || die();
 
 /**
@@ -26,6 +28,78 @@ defined('MOODLE_INTERNAL') || die();
  * card grid and flat-filter AMD module as items.
  */
 class view_helper {
+
+    /**
+     * Format the description for the editor, lists, Collection reader and both PDF outputs.
+     *
+     * @param \stdClass $view Collection record.
+     * @param string $access The reader's current grant, defaulting to internal Moodle access.
+     * @return string Formatted description.
+     */
+    public static function format_description(\stdClass $view, string $access = ''): string {
+        return self::format_editor_text($view, $access, $view->description ?? '', 'view');
+    }
+
+    /** Rewrite only local references, using the Collection reader's current grant. */
+    public static function format_editor_text(\stdClass $view, string $access, string $html, string $filearea): string {
+        if (str_contains($html, '@@PLUGINFILE@@/')) {
+            $context = \context_user::instance($view->userid);
+            $access = $access ?: 'id/' . $view->userid . '-' . $view->id;
+            $html = editor_files::rewrite($html, $context, $filearea, $access,
+                str_starts_with($access, 'category/') ? $view->id : 0);
+        }
+        return format_text($html, FORMAT_HTML);
+    }
+
+    /**
+     * Resolve an editor file using the same live sharing check as the Collection reader.
+     *
+     * @param \context $context Context in the pluginfile URL.
+     * @param string $filearea Collection description or block content.
+     * @param array $args Collection access path followed by the file path.
+     * @return \stored_file|false
+     */
+    public static function editor_file(\context $context, string $filearea, array $args): \stored_file|false {
+        global $DB;
+
+        if ($context->contextlevel !== CONTEXT_USER || !$args || !in_array($filearea, ['view', 'view_content'], true)) {
+            return false;
+        }
+        // Category links use category/hash/token plus viewid. All other grants have two segments.
+        $access = implode('/', array_splice($args, 0, $args[0] === 'category' ? 3 : 2));
+        $view = block_exaport_get_view_from_access($access);
+        if (!$view || (int)$view->userid !== (int)$context->instanceid || !$args) {
+            return false;
+        }
+        $filename = array_pop($args);
+        $filepath = '/' . ($args ? implode('/', $args) . '/' : '');
+        $file = get_file_storage()->get_file($context->id, 'block_exaport', $filearea, $view->id, $filepath, $filename);
+        if (!$file || $file->is_directory() || $file->is_external_file()) {
+            return false;
+        }
+        $texts = [$view->description ?? ''];
+        if ($filearea === 'view_content') {
+            // Only blocks in the current layout are visible to readers.
+            $columns = view_layout::columns(view_layout::for_display((int)$view->layout));
+            $texts = $DB->get_fieldset_select('block_exaportviewblock', 'text',
+                'viewid = ? AND type IN (?, ?) AND positionx BETWEEN 1 AND ?',
+                [$view->id, 'text', 'personal_information', $columns]);
+        }
+        foreach ($texts as $html) {
+            if (editor_files::references_file($html ?? '', $file)) {
+                return $file;
+            }
+        }
+        return false;
+    }
+
+    /** Remove both editor file areas when the owner deletes a Collection. */
+    public static function delete_editor_files(int $userid, int $viewid): void {
+        $contextid = \context_user::instance($userid)->id;
+        $fs = get_file_storage();
+        $fs->delete_area_files($contextid, 'block_exaport', 'view', $viewid);
+        $fs->delete_area_files($contextid, 'block_exaport', 'view_content', $viewid);
+    }
 
     /**
      * Return the view ids that are reachable by $userid via category-based sharing.

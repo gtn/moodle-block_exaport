@@ -133,15 +133,12 @@ final class item_editor {
     /** Save metadata and touched blocks together; the callback reuses the existing item add/edit functions. */
     public static function commit(int $itemid, int $courseid, \stdClass $data, callable $callback,
             bool $competencesenabled): int {
-        global $DB, $USER;
+        global $DB;
         if (!isset($data->contentblocks) || !is_string($data->contentblocks) ||
                 ($competencesenabled && (!property_exists($data, 'competenceids') || !is_string($data->competenceids)))) {
             self::invalid();
         }
-        $lock = \core\lock\lock_config::get_lock_factory('block_exaport')->get_lock('itemquota:' . $USER->id, 10);
-        if (!$lock) {
-            throw new \moodle_exception('locktimeout');
-        }
+        $lock = block_exaport_lock_user_quota();
         try {
             $transaction = $DB->start_delegated_transaction();
             try {
@@ -309,7 +306,7 @@ final class item_editor {
 
     /** A quota preflight describes the resulting collection, not a sequence of intermediate states. */
     private static function validate_quota(?\stdClass $item, array $plan, array $metadata): void {
-        global $DB, $CFG, $USER;
+        global $CFG, $USER;
         foreach (self::FIELDS as $field) {
             if (isset($metadata[$field]) && !is_string($metadata[$field]) &&
                     !($field === 'langid' && is_int($metadata[$field]))) {
@@ -336,12 +333,10 @@ final class item_editor {
         foreach ($plan['changes'] as $block) {
             item_content_edit::normalise($block, $item, $plan['originals'][$block['id']] ?? null, false);
         }
-        $current = (int)$DB->get_field_sql('SELECT COALESCE(SUM(filesize),0) FROM {files}
-            WHERE contextid = ? AND component = ? AND filename <> ?', [$context->id, 'block_exaport', '.']);
-        $final = $current;
+        $increase = 0;
         foreach ($plan['removed'] as $block) {
             foreach (['item_content_file', 'item_content_text'] as $area) {
-                $final -= self::area_bytes($context->id, $area, (int)$block->id);
+                $increase -= self::area_bytes($context->id, $area, (int)$block->id);
             }
         }
         foreach ($plan['changes'] as $block) {
@@ -349,23 +344,26 @@ final class item_editor {
             $draft = $block['type'] === 'file' ? $block['files_filemanager'] :
                 ($block['type'] === 'text' ? $block['content_editor']['itemid'] : 0);
             if ($draft) {
-                $final += self::draft_bytes($draft) - ($block['id'] ? self::area_bytes($context->id, $area, $block['id']) : 0);
+                $existing = $block['id'] ? self::area_bytes($context->id, $area, $block['id']) : 0;
+                $increase += self::draft_bytes($draft) - $existing;
             }
         }
         if (array_key_exists('iconfile', $metadata)) {
             $draft = self::integer($metadata['iconfile']);
             self::validate_parent_files($item, 'item_iconfile', $draft, 1, (int)$CFG->block_exaport_max_uploadfile_size, true);
-            $final += self::draft_bytes($draft) - ($item ? self::area_bytes($context->id, 'item_iconfile', (int)$item->id) : 0);
+            $existing = $item ? self::area_bytes($context->id, 'item_iconfile', (int)$item->id) : 0;
+            $increase += self::draft_bytes($draft) - $existing;
         }
         foreach (self::EDITORS as $field) {
             $editor = $metadata[$field . '_editor'] ?? null;
             if (is_array($editor) && !empty($editor['itemid'])) {
                 $draft = self::integer($editor['itemid']);
                 self::validate_parent_files($item, 'item_content_' . $field, $draft, 99, 0, false);
-                $final += self::draft_bytes($draft) - ($item ? self::area_bytes($context->id, 'item_content_' . $field, (int)$item->id) : 0);
+                $existing = $item ? self::area_bytes($context->id, 'item_content_' . $field, (int)$item->id) : 0;
+                $increase += self::draft_bytes($draft) - $existing;
             }
         }
-        if ($final > max((int)($CFG->block_exaport_userquota ?? 104857600), $current)) {
+        if (block_exaport_user_quota_exceeded($context->id, $increase)) {
             throw new \moodle_exception('userquotalimit', 'error');
         }
     }

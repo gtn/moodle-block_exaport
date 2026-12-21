@@ -3,10 +3,15 @@
 
 namespace block_exaport;
 
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+
 defined('MOODLE_INTERNAL') || die();
 
 global $CFG;
 require_once($CFG->dirroot . '/blocks/exaport/lib/item_content_helpers.php');
+require_once(__DIR__ . '/fixtures/exaport_test_helpers_trait.php');
 
 /**
  * Tests the structured-content external response projection.
@@ -17,7 +22,10 @@ require_once($CFG->dirroot . '/blocks/exaport/lib/item_content_helpers.php');
  * @runTestsInSeparateProcesses
  * @preserveGlobalState disabled
  */
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class externallib_test extends \advanced_testcase {
+    use \block_exaport\tests\exaport_test_helpers_trait;
 
     /** Create a stored structured or residual file. */
     private function create_file(int $userid, string $area, int $itemid, string $path, string $name): void {
@@ -29,6 +37,26 @@ final class externallib_test extends \advanced_testcase {
             'filepath' => $path,
             'filename' => $name,
         ], $name);
+    }
+
+    public function test_deleting_a_collection_removes_only_its_editor_files(): void {
+        $this->resetAfterTest(true);
+        $owner = $this->getDataGenerator()->create_user();
+        $this->setUser($owner);
+        $viewid = $this->create_view($owner);
+        $otherid = $this->create_view($owner);
+        $areas = ['view', 'view_content'];
+        foreach ($areas as $area) {
+            $this->create_file($owner->id, $area, $viewid, '/', 'cover.png');
+            $this->create_file($owner->id, $area, $otherid, '/', 'cover.png');
+        }
+
+        \block_exaport\externallib\externallib::view_delete($viewid);
+        $contextid = \context_user::instance($owner->id)->id;
+        foreach ($areas as $area) {
+            $this->assertFalse(get_file_storage()->file_exists($contextid, 'block_exaport', $area, $viewid, '/', 'cover.png'));
+            $this->assertTrue(get_file_storage()->file_exists($contextid, 'block_exaport', $area, $otherid, '/', 'cover.png'));
+        }
     }
 
     public function test_response_ignores_residual_parent_content_and_returns_structured_content(): void {
@@ -195,6 +223,7 @@ final class externallib_test extends \advanced_testcase {
     }
 
     /** @dataProvider slash_argument_modes */
+    #[DataProvider('slash_argument_modes')]
     public function test_replacing_file_contents_changes_url_version_without_changing_path(bool $slasharguments): void {
         global $CFG, $DB;
 

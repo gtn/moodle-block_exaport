@@ -256,6 +256,10 @@ final class pdf_file_access_test extends \advanced_testcase {
             'filearea' => 'view_content', 'itemid' => $f->viewid, 'filepath' => '/', 'filename' => 'view.png',
         ], $f->file);
         $url = $base . 'view_content/' . $f->access . '/view.png';
+        $this->assertSame('', block_exaport_pdf_image_data_url($url));
+        $DB->insert_record('block_exaportviewblock', [
+            'viewid' => $f->viewid, 'type' => 'text', 'positionx' => 1, 'text' => '<img src="@@PLUGINFILE@@/view.png">',
+        ]);
         $this->assertNotEmpty(block_exaport_pdf_image_data_url($url));
         set_config('block_exaport_disable_externaccess', 1);
         $this->assertSame('', block_exaport_pdf_image_data_url($url));

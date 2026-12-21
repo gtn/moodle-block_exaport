@@ -17,7 +17,10 @@
 
 require_once(__DIR__ . '/inc.php');
 require_once(__DIR__ . '/blockmediafunc.php');
+require_once($CFG->dirroot . '/repository/lib.php');
 
+use block_exaport\local\collection_editor;
+use block_exaport\view_helper;
 use function block_exaport\common\print_error;
 
 $courseid = optional_param('courseid', 0, PARAM_INT);
@@ -27,6 +30,7 @@ $id = optional_param('id', 0, PARAM_INT);
 $type = optional_param('type', 'content', PARAM_ALPHA);
 $categoryid = optional_param('categoryid', 0, PARAM_INT);
 if ($action == "add") {
+    $id = 0;
     $type = "title";
 }
 
@@ -93,7 +97,7 @@ $returnurl = $CFG->wwwroot . '/blocks/exaport/views_mod.php?courseid=' . $course
 if ($action == 'delete') {
     require_sesskey();
 
-    if (!$view) {
+    if (empty($view->id)) {
         print_error("viewnotfound", "block_exaport");
     }
     if (data_submitted() && $confirm && confirm_sesskey()) {
@@ -101,6 +105,7 @@ if ($action == 'delete') {
         $DB->delete_records('block_exaportviewblock', $conditions);
         $conditions = array("id" => $view->id);
         $status = $DB->delete_records('block_exaportview', $conditions);
+        view_helper::delete_editor_files($USER->id, $view->id);
 
         block_exaport_add_to_log(SITEID, 'blog', 'delete',
             'views_mod.php?courseid=' . $courseid . '&id=' . $view->id . '&action=delete&confirm=1', $view->name);
@@ -123,11 +128,14 @@ if ($action == 'delete') {
     }
 }
 
-if ($view) {
-    $hassharedusers = !!$DB->count_records('block_exaportviewshar', array("viewid" => $view->id));
-} else {
-    $hassharedusers = false;
+if (!in_array($action, ['add', 'edit'], true)) {
+    print_error('unknownaction', 'block_exaport');
 }
+if ($action === 'edit' && !$view->id) {
+    print_error('viewnotfound', 'block_exaport');
+}
+
+$hassharedusers = $view->id && $DB->record_exists('block_exaportviewshar', ['viewid' => $view->id]);
 
 require_once($CFG->libdir . '/formslib.php');
 
@@ -139,7 +147,7 @@ class block_exaport_view_edit_form extends block_exaport_moodleform {
         $mform->updateAttributes(array('class' => '', 'id' => 'view_edit_form'));
 
         $mform->setType('items', PARAM_RAW);
-        $mform->setType('draft_itemid', PARAM_TEXT);
+        $mform->setType('draft_itemid', PARAM_INT);
         $mform->setType('action', PARAM_TEXT);
         $mform->setType('courseid', PARAM_INT);
         $mform->setType('viewid', PARAM_INT);
@@ -183,8 +191,10 @@ class block_exaport_view_edit_form extends block_exaport_moodleform {
 
                 $mform->addElement('editor', 'description_editor', get_string('viewdescription', 'block_exaport'),
                     array('rows' => '20', 'cols' => '5'),
-                    array('maxfiles' => EDITOR_UNLIMITED_FILES, 'maxbytes' => $CFG->block_exaport_max_uploadfile_size));
-                $mform->setType('description', PARAM_RAW);
+                    ['maxfiles' => collection_editor::MAX_CONTENT_FILES,
+                        'maxbytes' => $CFG->block_exaport_max_uploadfile_size,
+                        'return_types' => FILE_INTERNAL]);
+                $mform->setType('description_editor', PARAM_RAW);
                 $mform->add_exaport_help_button('description_editor', 'forms.view.description_editor');
 
                 if ($this->_customdata['view']) {
@@ -346,6 +356,19 @@ class block_exaport_view_edit_form extends block_exaport_moodleform {
         return $form;
     }
 
+    /** Show upload errors beside the description and leave the Collection untouched. */
+    public function validation($data, $files): array {
+        $errors = parent::validation($data, $files);
+        if ($this->_customdata['type'] === 'title' && !empty($data['description_editor'])) {
+            $error = collection_editor::description_file_error((int)$this->_customdata['view']->id,
+                $data['description_editor']);
+            if ($error !== null) {
+                $errors['description_editor'] = $error;
+            }
+        }
+        return $errors;
+    }
+
     private function build_category_options(array $outercategories, string $entryname, array $categories): array {
         global $DB, $USER;
         foreach ($outercategories as $curcategory) {
@@ -361,11 +384,6 @@ class block_exaport_view_edit_form extends block_exaport_moodleform {
     }
 }
 
-$textfieldoptions = array('trusttext' => true,
-    'subdirs' => true,
-    'maxfiles' => 99,
-    'context' => context_user::instance($USER->id)->id);
-
 $editform = new block_exaport_view_edit_form($_SERVER['REQUEST_URI'],
     array('view' => $view, 'course' => $COURSE->id, 'action' => $action, 'type' => $type, 'catid' => $categoryid));
 
@@ -375,213 +393,92 @@ if ($editform->is_cancelled()) {
     redirect($returnurltolist);
 } else if ($editform->no_submit_button_pressed()) {
     die("nosubmitbutton");
-} else if ($formview = $editform->get_data()) {
-    if ($type === 'share') {
+}
+
+// Serialize validation and file changes with Page saves against the same portfolio quota.
+$fileerror = null;
+$savefiles = $editform->is_submitted() && in_array($type, ['title', 'content'], true);
+$lock = $savefiles ? block_exaport_lock_user_quota() : null;
+try {
+    if ($dbview = $editform->get_data()) {
+        $dbview->id = $view->id;
+        $dbview->timemodified = time();
+        if (!isset($view->hash)) {
+            $dbview->hash = block_exaport_generate_unique_hash('block_exaportview');
+        }
+        if (empty($dbview->layout)) {
+            $dbview->layout = !empty($view->layout) ? $view->layout : 2;
+        }
+
+        if ($type === 'title') {
+            collection_editor::save_title($dbview);
+        } else if ($type === 'content') {
+            $view->draft_itemid = (int)($dbview->draft_itemid ?? 0);
+            $fileerror = collection_editor::save_content($view->id, $view->draft_itemid, $dbview->blocks ?? '');
+        }
+    }
+} finally {
+    $lock?->release();
+}
+
+if ($fileerror !== null) {
+    if (optional_param('ajax', 0, PARAM_INT)) {
+        echo json_encode(['error' => $fileerror]);
+        exit;
+    }
+    redirect($returnurl, $fileerror, null, \core\output\notification::NOTIFY_ERROR);
+}
+
+if ($dbview) {
+    if ($type === 'title') {
+        if (!empty($dbview->sharetoteacher)) {
+            block_exaport_share_view_to_teachers($dbview->id);
+        }
+    } else if ($type === 'share') {
+        $shareenabled = (bool)optional_param('shareenabled', 0, PARAM_INT);
         block_exaport_require_loaded_share_selection(
-            (bool)optional_param('shareenabled', 0, PARAM_INT) && (bool)optional_param('internaccess', 0, PARAM_INT),
+            $shareenabled && (bool)optional_param('internaccess', 0, PARAM_INT),
             optional_param('shareall', 0, PARAM_INT)
         );
-    }
-    if ($type == 'title' or $action == 'add') {
-        $formview = file_postupdate_standard_editor($formview, 'description', $textfieldoptions, context_user::instance($USER->id),
-            'block_exaport', 'view', $view->id);
-    }
-
-    $dbview = $formview;
-    $dbview->timemodified = time();
-    if (!$view || !isset($view->hash)) {
-        // Generate view hash.
-        $dbview->hash = block_exaport_generate_unique_hash('block_exaportview');
-    }
-
-    if ($type == 'share') {
-        // shareenabled is authoritative over every view sharing channel. In particular, a forged
-        // request cannot keep external, internal or email access active by submitting subordinate
-        // controls alongside shareenabled=0.
-        $shareenabled = (bool)optional_param('shareenabled', 0, PARAM_INT);
+        // Disabled sharing overrides all subordinate controls, including email invitations.
         $dbview = \block_exaport\sharing_service::normalize_view_channels($dbview, $shareenabled);
+        $searching = optional_param('share_to_other_users_submit', '', PARAM_RAW);
+        $recipientlist = data_submitted()->emailsforshare ?? null;
+        if ($searching) {
+            // Searching the internal audience leaves the email settings alone.
+            unset($dbview->sharedemails);
+        }
+        $shareuserids = $dbview->internaccess && (int)$dbview->shareall === 0
+            ? \block_exaport\param::optional_array('shareusers', PARAM_INT) : [];
+        $notifyuserids = $dbview->internaccess && (int)$dbview->shareall === 0
+            ? block_exaport_get_submitted_notify_userids() : [];
+        $sharegroupids = $dbview->internaccess && (int)$dbview->shareall === 2
+            ? \block_exaport\param::optional_array('sharegroups', PARAM_INT) : [];
+        $invitations = \block_exaport\sharing_service::save_view_sharing_settings(
+            $dbview, $shareenabled, !$searching && is_string($recipientlist) ? $recipientlist : null,
+            $shareuserids, $notifyuserids, $sharegroupids);
+    } else if ($type === 'layout') {
+        $DB->update_record('block_exaportview', $dbview);
     }
 
-    switch ($action) {
-        case 'add':
-
-            $dbview->userid = $USER->id;
-            $dbview->creatorid = $USER->id;
-            if (empty($dbview->layout) || $dbview->layout == 0) {
-                $dbview->layout = 2;
-            }
-            if ($dbview->id = $DB->insert_record('block_exaportview', $dbview)) {
-                // Auto fill with the artefacts.
-                if (isset($dbview->autofill) and $dbview->autofill == 1) {
-                    $filledartefacts = fill_view_with_artefacts($dbview->id);
-                    $dbview->autofill_artefacts = $filledartefacts;
-                    $DB->update_record('block_exaportview', $dbview);
-                }
-                // Auto Share to the teachers.
-                if (isset($dbview->sharetoteacher) and $dbview->sharetoteacher == 1) {
-                    block_exaport_share_view_to_teachers($dbview->id);
-                }
-                // Sync category assignments.
-                $viewcategoryids = block_exaport_normalize_view_categoryids($formview->categoryids ?? []);
-                \block_exaport\view_category_helper::sync_view_categories($dbview->id, $viewcategoryids);
-                block_exaport_add_to_log(SITEID, 'bookmark', 'add',
-                    'views_mod.php?courseid=' . $courseid . '&id=' . $dbview->id . '&action=add', $dbview->name);
-            } else {
-                print_error('addposterror', 'block_exaport', $returnurl);
-            }
-            break;
-
-        case 'edit':
-            if (!$view) {
-                print_error("viewnotfound", "block_exaport");
-            }
-
-            $dbview->id = $view->id;
-            if (empty($dbview->layout) || $dbview->layout == 0) {
-                if (empty($view->layout) || $view->layout == 0) {
-                    $dbview->layout = 2;
-                } else {
-                    $dbview->layout = $view->layout;
-                }
-            }
-            // Add new artefacts if selected.
-            if (isset($dbview->autofill_add) and $dbview->autofill_add == 1) {
-                $filledartefacts = fill_view_with_artefacts($dbview->id, $dbview->autofill_artefacts);
-                $dbview->autofill_artefacts = $filledartefacts;
-            }
-            // Auto Share to the teachers.
-            if (isset($dbview->sharetoteacher) and $dbview->sharetoteacher == 1) {
-                block_exaport_share_view_to_teachers($dbview->id);
-            }
-            if ($type === 'share') {
-                $searching = optional_param('share_to_other_users_submit', '', PARAM_RAW);
-                $recipientlist = data_submitted()->emailsforshare ?? null;
-                if ($searching) {
-                    // Searching the internal audience leaves the email settings alone.
-                    unset($dbview->sharedemails);
-                }
-                $shareuserids = $dbview->internaccess && (int)$dbview->shareall === 0
-                    ? \block_exaport\param::optional_array('shareusers', PARAM_INT) : [];
-                $notifyuserids = $dbview->internaccess && (int)$dbview->shareall === 0
-                    ? block_exaport_get_submitted_notify_userids() : [];
-                $sharegroupids = $dbview->internaccess && (int)$dbview->shareall === 2
-                    ? \block_exaport\param::optional_array('sharegroups', PARAM_INT) : [];
-                $invitations = \block_exaport\sharing_service::save_view_sharing_settings(
-                    $dbview, $shareenabled, !$searching && is_string($recipientlist) ? $recipientlist : null,
-                    $shareuserids, $notifyuserids, $sharegroupids);
-            } else if (!$DB->update_record('block_exaportview', $dbview)) {
-                print_error('updateposterror', 'block_exaport', $returnurl);
-            }
-            if ($type == 'title') {
-                $viewcategoryids = block_exaport_normalize_view_categoryids($formview->categoryids ?? []);
-                \block_exaport\view_category_helper::sync_view_categories($dbview->id, $viewcategoryids);
-            }
-            block_exaport_add_to_log(SITEID, 'bookmark', 'update',
-                'item.php?courseid=' . $courseid . '&id=' . $dbview->id . '&action=edit', $dbview->name);
-
-            // Notification logic for "save and notify" button.
-            // Check if the submit and notify button was clicked
-            $clickedButton = optional_param('clicked_button', '', PARAM_RAW);
-            if ($clickedButton === 'submit_block_and_notify') {
-                exaport_send_notifications($dbview, $courseid);
-            }
-
-            break;
-
-        default:
-            print_error("unknownaction", "block_exaport");
-            exit;
+    if ($action === 'add') {
+        block_exaport_add_to_log(SITEID, 'bookmark', 'add',
+            'views_mod.php?courseid=' . $courseid . '&id=' . $dbview->id . '&action=add', $dbview->name);
+    } else {
+        block_exaport_add_to_log(SITEID, 'bookmark', 'update',
+            'item.php?courseid=' . $courseid . '&id=' . $dbview->id . '&action=edit', $dbview->name);
+        if (optional_param('clicked_button', '', PARAM_RAW) === 'submit_block_and_notify') {
+            exaport_send_notifications($dbview, $courseid);
+        }
     }
 
-    // Processing for blocks and shares.
     switch ($type) {
         case 'content':
-            // Delete all blocks only if all ok with possible blocks preparing
-            $torewriteblocks = false;
-
-            try {
-                // Add blocks.
-                $blocks = file_save_draft_area_files(required_param('draft_itemid', PARAM_INT), context_user::instance($USER->id)->id,
-                    'block_exaport', 'view_content', $view->id,
-                    array('trusttext' => true, 'subdirs' => true, 'maxfiles' => 99, 'context' => context_user::instance($USER->id),
-                        'maxbytes' => $CFG->block_exaport_max_uploadfile_size),
-                    $formview->blocks);
-                $blocks = json_decode($blocks) ?: [];
-
-                foreach ($blocks as $block) {
-                    $block->viewid = $dbview->id;
-
-                    // clean block title. We need only clean text. Right?
-                    if ($block->block_title) {
-                        $block->block_title = htmlspecialchars(strip_tags($block->block_title));
-                    }
-
-                    // Media process.
-                    if (!empty($block->type) && $block->type == 'media') {
-                        if (!empty($block->contentmedia)) {
-                            if (empty($block->width)) {
-                                $block->width = 360;
-                            } else {
-                                $block->width = (int)$block->width;
-                            }
-                            if (empty($block->height)) {
-                                $block->height = 240;
-                            } else {
-                                $block->height = (int)$block->height;
-                            }
-                            $block->contentmedia = process_media_url($block->contentmedia, $block->width, $block->height);
-                        }
-
-                        if (!empty($block->create_as_note)) {
-                            $newitem = new stdClass;
-                            $newitem->name = $block->block_title;
-                            $newitem->type = 'note';
-                            $newitem->userid = $USER->id;
-                            $newitem->intro = $block->contentmedia;
-                            $newitem->timemodified = time();
-
-                            $block->itemid = $DB->insert_record('block_exaportitem', $newitem);
-                            $block->type = 'item';
-                            $block->block_title = '';
-                            $block->contentmedia = '';
-                            $block->width = 0;
-                            $block->height = 0;
-                        }
-                    }
-
-                }
-            } catch (moodle_exception $e) {
-                $message = block_exaport_get_string('Something wrong with blocks saving (code: 1694089814164)');
-                break;
-            }
-            $torewriteblocks = true; // All ok.
-            // Rewrite all blocks
-            if ($torewriteblocks) {
-                $DB->delete_records('block_exaportviewblock', array('viewid' => $dbview->id));
-                foreach ($blocks as $block) {
-                    $block->id = $DB->insert_record('block_exaportviewblock', $block);
-                }
-            }
-
             if (optional_param('ajax', 0, PARAM_INT)) {
-                $ret = new stdClass;
-                $ret->ok = true;
-                file_prepare_draft_area($view->draft_itemid, context_user::instance($USER->id)->id, 'block_exaport', 'view_content',
-                    $view->id, array('subdirs' => true, 'maxbytes' => $CFG->block_exaport_max_uploadfile_size), null);
-                $ret->blocks = json_encode(block_exaport_get_view_blocks($view));
-
-                echo json_encode($ret);
+                echo json_encode(['ok' => true, 'blocks' => json_encode(block_exaport_get_view_blocks($view))]);
                 exit;
             }
-
             $message = block_exaport_get_string('view_saved');
-
-            // Notification logic for "save and notify" button.
-            // this checks if that button was clicked. It is null, if the submittbutton was clicked instead
-            if (optional_param('submitandnotifybutton', '', PARAM_RAW)) {
-                exaport_send_notifications($dbview, $courseid);
-            }
-
             break;
         case 'share':
             // Message users, if they have shared. Read the recipients back from the just-saved
@@ -593,25 +490,6 @@ if ($editform->is_cancelled()) {
             }
             $notifiedusers = $DB->get_records('block_exaportviewshar', $conditions, null, 'userid');
             foreach ($notifiedusers as $notifieduser) {
-                // Notify.
-                /*
-                $notificationdata = new \core\message\message();
-                $notificationdata->component = 'block_exaport';
-                $notificationdata->name = 'sharing';
-                $notificationdata->userfrom = $USER;
-                $notificationdata->userto = $DB->get_record('user', array('id' => $notifyuser));
-                // TODO: subject + message text.
-                $notificationdata->subject = get_string('i_shared', 'block_exaport');
-                // TODO: courseid=1??? Doesn't seem to matter...
-                $notificationdata->fullmessage = $CFG->wwwroot . '/blocks/exaport/shared_view.php?courseid=1&' .
-                    'access=id/' . $USER->id . '-' . $dbview->id;
-                $notificationdata->fullmessageformat = FORMAT_PLAIN;
-                $notificationdata->fullmessagehtml = '';
-                $notificationdata->smallmessage = '';
-                $notificationdata->notification = 1;
-
-                $mailresult = message_send($notificationdata);
-                */
                 $a = (object)[
                     'sendername' => fullname($USER),
                     'title' => $dbview->name,
@@ -624,7 +502,6 @@ if ($editform->is_cancelled()) {
                     $courseid
                 );
             }
-
 
             if ($searching) {
                 // Search button pressed -> redirect to search form.
@@ -648,29 +525,13 @@ if ($editform->is_cancelled()) {
             }
             $customLayoutSettings_serialized = serialize($customLayoutSettings);
 
-            // Save layout settings into DB
-        /*
-         * this does not seem to work... it overwrites the view, e.g. the field "layout" that has just been set by $DB->update_record('block_exaportview', $dbview)
-            $view->layout_settings = $customLayoutSettings_serialized;
-            $DB->update_record('block_exaportview', $view);
-        */
-            // instead: only set that field
             $DB->set_field('block_exaportview', 'layout_settings', $customLayoutSettings_serialized, ['id' => $dbview->id]);
-
-            // Notification logic for "save and notify" button.
-            // this checks if that button was clicked. It is null, if the submittbutton was clicked instead
-            if (optional_param('submitandnotifybutton', '', PARAM_RAW)) {
-                exaport_send_notifications($dbview, $courseid);
-            }
-
             break;
-        default:
-            // Notification logic for "save and notify" button.
-            // this checks if that button was clicked. It is null, if the submittbutton was clicked instead
-            if (optional_param('submitandnotifybutton', '', PARAM_RAW)) {
-                exaport_send_notifications($dbview, $courseid); // TODO: what to send in this case
-            }
-            break;
+    }
+
+    // AJAX saves use clicked_button above. Sharing has its own recipient list.
+    if ($type !== 'share' && optional_param('submitandnotifybutton', '', PARAM_RAW)) {
+        exaport_send_notifications($dbview, $courseid);
     }
 
     $returnurl = $CFG->wwwroot . '/blocks/exaport/views_mod.php?courseid=' . $courseid . '&id=' . $dbview->id . '&action=edit';
@@ -682,69 +543,13 @@ if ($editform->is_cancelled()) {
 $postview = ($view ? $view : new stdClass());
 $postview->action = $action;
 $postview->courseid = $courseid;
-$postview->draft_itemid = null;
+$postview->draft_itemid = $type === 'content' ? collection_editor::prepare_content_draft($view->id) : 0;
 
 // Prefill category selection for the title/add step.
 if ($action == 'add') {
     $postview->categoryids = $categoryid > 0 ? [$categoryid] : [];
 } else if ($action == 'edit' && $view && $view->id > 0) {
     $postview->categoryids = array_map('intval', $DB->get_fieldset_select('block_exaportviewcate', 'cateid', 'viewid = ?', [$view->id]));
-}
-
-file_prepare_draft_area($postview->draft_itemid, context_user::instance($USER->id)->id, 'block_exaport', 'view_content', $view->id,
-    array('subdirs' => true, 'maxbytes' => $CFG->block_exaport_max_uploadfile_size), null);
-
-// We need to copy additional files from the personal information to the views editor,
-// just in case if the personal information is added.
-copy_personal_information_draft_files($postview->draft_itemid, context_user::instance($USER->id)->id, 'block_exaport',
-    'personal_information', $USER->id, array('subdirs' => true), null);
-function copy_personal_information_draft_files($targetdraftitemid, $contextid, $component, $filearea, $itemid,
-    array $options = null, $text = null) {
-    global $USER;
-
-    // Copy from filelib.php.
-    $usercontext = context_user::instance($USER->id);
-    $fs = get_file_storage();
-
-    $filerecord = array('contextid' => $usercontext->id, 'component' => 'user',
-        'filearea' => 'draft', 'itemid' => $targetdraftitemid);
-    if (!is_null($itemid) and $files = $fs->get_area_files($contextid, $component, $filearea, $itemid)) {
-        foreach ($files as $file) {
-            if ($file->is_directory() and $file->get_filepath() === '/') {
-                // We need a way to mark the age of each draft area,
-                // by not copying the root dir we force it to be created automatically with current timestamp.
-                continue;
-            }
-            if (!$options['subdirs'] and ($file->is_directory() or $file->get_filepath() !== '/')) {
-                continue;
-            }
-
-            if ($tmp = $fs->get_file($filerecord['contextid'], $filerecord['component'], $filerecord['filearea'],
-                $filerecord['itemid'], $file->get_filepath(), $file->get_filename())) {
-                continue;
-            }
-
-            $draftfile = $fs->create_file_from_storedfile($filerecord, $file);
-            // XXX: This is a hack for file manager (MDL-28666)
-            // File manager needs to know the original file information before copying
-            // to draft area, so we append these information in mdl_files.source field
-            // {@link file_storage::search_references()}
-            // {@link file_storage::search_references_count()}
-            $sourcefield = $file->get_source();
-            $newsourcefield = new stdClass;
-            $newsourcefield->source = $sourcefield;
-            $original = new stdClass;
-            $original->contextid = $contextid;
-            $original->component = $component;
-            $original->filearea = $filearea;
-            $original->itemid = $itemid;
-            $original->filename = $file->get_filename();
-            $original->filepath = $file->get_filepath();
-            $newsourcefield->original = file_storage::pack_reference($original);
-            $draftfile->set_source(serialize($newsourcefield));
-            // End of file manager hack.
-        }
-    }
 }
 
 $postview->viewid = $view->id;
@@ -1015,19 +820,11 @@ data-modal-content-str=\'["create_view_content_help_text", "block_exaport"]\' hr
 
         $data = new stdClass();
         $data->courseid = $courseid;
-        $data->description = "";
-        if (isset($view) and $view->id > 0) {
-            $data->description = $view->description;
-            $data->descriptionformat = FORMAT_HTML;
-        }
-        if ($data->description) {
-            $draftideditor = file_get_submitted_draft_itemid('description');
-            $currenttext = file_prepare_draft_area($draftideditor, context_user::instance($USER->id)->id, "block_exaport", "view",
-                $view->id, array('subdirs' => true, 'maxbytes' => $CFG->block_exaport_max_uploadfile_size), $data->description);
-            $data->description = file_rewrite_pluginfile_urls($data->description, 'draftfile.php',
-                context_user::instance($USER->id)->id, 'user', 'draft', $draftideditor);
-            $data->description_editor = array('text' => $data->description,
-                'format' => $data->descriptionformat, 'itemid' => $draftideditor);
+        if (!empty($view->id)) {
+            $draftideditor = file_get_submitted_draft_itemid('description_editor');
+            $currenttext = file_prepare_draft_area($draftideditor, context_user::instance($USER->id)->id,
+                'block_exaport', 'view', $view->id, ['subdirs' => true], $view->description ?? '');
+            $data->description_editor = ['text' => $currenttext, 'format' => FORMAT_HTML, 'itemid' => $draftideditor];
         }
         $data->cataction = 'save';
         $data->edit = 1;
@@ -1260,15 +1057,4 @@ function block_exaport_emailaccess_sendemails(&$view, $oldemails, $newemails, $h
     }
 
     return true;
-}
-
-function block_exaport_normalize_view_categoryids($categoryids) {
-    if (!is_array($categoryids)) {
-        $categoryids = [];
-    }
-    $categoryids = array_map('intval', $categoryids);
-    $categoryids = array_values(array_unique(array_filter($categoryids, function($categoryid) {
-        return $categoryid > 0;
-    })));
-    return $categoryids;
 }

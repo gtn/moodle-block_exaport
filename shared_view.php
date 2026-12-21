@@ -389,9 +389,7 @@ for ($i = 1; $i <= $colslayout[$view->layout]; $i++) {
             $body_content_forPdf = '';
             $blockForPdf = '<div class="view-block">';
             if ($block->text) {
-                $block->text = file_rewrite_pluginfile_urls($block->text, 'pluginfile.php', context_user::instance($USER->id)->id,
-                    'block_exaport', 'view_content', $access);
-                $block->text = format_text($block->text, FORMAT_HTML);
+                $block->text = \block_exaport\view_helper::format_editor_text($view, $access, $block->text, 'view_content');
             }
             $attachments = array();
             switch ($block->type) {

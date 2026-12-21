@@ -53,4 +53,14 @@ final class view_layout {
         }
         throw new \invalid_parameter_exception('Unknown view layout.');
     }
+
+    /** Display older Collections with a missing or obsolete layout using the editor's two-column default. */
+    public static function for_display(int $layout): int {
+        try {
+            self::columns($layout);
+            return $layout;
+        } catch (\invalid_parameter_exception $e) {
+            return 2;
+        }
+    }
 }

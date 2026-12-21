@@ -342,10 +342,38 @@ final class item_pending_modal_test extends \advanced_testcase {
         $this->assertSame('<p>Accepted pending text</p>', $savedblocks[0]->content);
     }
 
+    public function test_only_images_still_in_the_editor_are_applied_to_the_page(): void {
+        global $CFG;
+        set_config('slasharguments', 0);
+        $args = $this->args('text');
+        $form = $this->request(item_content::class, $args, false);
+        $fields = $this->submitted_fields($form['html']);
+        $draftid = (int)$fields['content_editor']['itemid'];
+        $file = $this->upload($draftid, 'image.png', file_get_contents($CFG->dirroot . '/pix/moodlelogo.png'));
+        $this->upload($draftid, 'notes.txt');
+        $image = \moodle_url::make_draftfile_url($draftid, '/', 'image.png')->out(false);
+        $document = \moodle_url::make_draftfile_url($draftid, '/', 'notes.txt')->out(false);
+        $fields['content_editor']['text'] = '<img src="' . $image . '"><a href="' . $document . '">Notes</a>';
+        $refused = $this->request(item_content::class, $fields);
+        $this->assertFalse($refused['submitted']);
+        $this->assertStringContainsString(get_string('itemeditorimagesonly', 'block_exaport'), $refused['html']);
+
+        $fields['content_editor']['text'] = '<img src="' . $image . '">';
+        $result = $this->request(item_content::class, $fields);
+        $this->assertTrue($result['submitted']);
+        $this->assertCount(1, item_content_edit::draft_files($draftid));
+        $id = $this->commit_block(null, $result['result']['block']);
+        $block = block_exaport_get_item_content_blocks($id)[0];
+        $this->assertStringContainsString('@@PLUGINFILE@@/image.png', $block->content);
+        $this->assertTrue(get_file_storage()->file_exists($file->get_contextid(), 'block_exaport',
+            'item_content_text', $block->id, '/', 'image.png'));
+    }
+
     public function test_rendered_text_form_preserves_nested_imported_media_through_apply_reopen_and_commit(): void {
         global $DB, $USER;
         $item = $this->saved_item();
-        $html = '<p><img src="@@PLUGINFILE@@/nested/image.png"></p>';
+        $link = '@@PLUGINFILE@@/nested/notes%231.pdf#page=3';
+        $html = '<p><img src="@@PLUGINFILE@@/nested/image.png"><a href="' . $link . '">Notes</a></p>';
         $block = block_exaport_create_content_block((int)$item->id, 'text', 'Imported media', '', [
             'content' => $html, 'contentformat' => FORMAT_HTML]);
         $file = get_file_storage()->create_file_from_string([
@@ -353,6 +381,10 @@ final class item_pending_modal_test extends \advanced_testcase {
             'filearea' => 'item_content_text', 'itemid' => $block->id, 'filepath' => '/nested/',
             'filename' => 'image.png', 'source' => 'image.png', 'userid' => $USER->id,
         ], 'Nested imported image bytes');
+        $pdf = get_file_storage()->create_file_from_string([
+            'contextid' => $file->get_contextid(), 'component' => 'block_exaport', 'filearea' => 'item_content_text',
+            'itemid' => $block->id, 'filepath' => '/nested/', 'filename' => 'notes#1.pdf', 'userid' => $USER->id,
+        ], 'Imported PDF');
         $args = $this->args('text', item_content_edit::from_record($block));
         $args['itemid'] = (int)$item->id;
         $opened = $this->request(item_content::class, $args, false);
@@ -375,6 +407,10 @@ final class item_pending_modal_test extends \advanced_testcase {
         $this->commit_block($item, $again['result']['block']);
         $content = $DB->get_field('block_exaportitemblock', 'content', ['id' => $block->id]);
         $this->assertStringContainsString('@@PLUGINFILE@@/nested/image.png', $content);
+        $this->assertStringContainsString($link, $content);
+        $savedpdf = get_file_storage()->get_file_by_hash($pdf->get_pathnamehash());
+        $this->assertInstanceOf(\stored_file::class, $savedpdf);
+        $this->assertSame('Imported PDF', $savedpdf->get_content());
         $this->assertStringContainsString('Accepted media edit', $content);
         $this->assertStringContainsString('Second media edit', $content);
         $this->assertStringNotContainsString('draftfile.php', $content);

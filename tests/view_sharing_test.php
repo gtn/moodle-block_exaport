@@ -16,6 +16,8 @@
 
 namespace block_exaport;
 
+use block_exaport\local\collection_editor;
+
 defined('MOODLE_INTERNAL') || die();
 
 global $CFG;
@@ -321,6 +323,302 @@ final class view_sharing_test extends \advanced_testcase {
         $access = 'id/' . $this->owner->id . '-' . $viewid;
         $view   = block_exaport_get_view_from_access($access);
         $this->assertEmpty($view, 'View without category grant must not be accessible');
+    }
+
+    public function test_text_block_uploads_are_images_even_in_a_shared_draft(): void {
+        global $CFG;
+        $this->setUser($this->owner);
+        $viewid = $this->create_view($this->owner);
+        $draftid = file_get_unused_draft_itemid();
+        $draft = ['contextid' => \context_user::instance($this->owner->id)->id, 'component' => 'user',
+            'filearea' => 'draft', 'itemid' => $draftid, 'filepath' => '/'];
+        $fs = get_file_storage();
+        $fs->create_file_from_pathname($draft + ['filename' => 'photo.png'], $CFG->dirroot . '/pix/moodlelogo.png');
+        $fs->create_file_from_string($draft + ['filename' => 'fake.png'], 'Not an image');
+        $profile = $fs->create_file_from_string($draft + ['filename' => 'profile.pdf'], 'Existing profile document');
+        // Previously saved in the shared file area, but never linked from a Text block.
+        $fs->create_file_from_storedfile(['component' => 'block_exaport', 'filearea' => 'view_content',
+            'itemid' => $viewid], $profile);
+        $url = \moodle_url::make_draftfile_url($draftid, '/', 'photo.png')->out(false);
+        $blocks = [
+            ['type' => 'personal_information', 'text' => '<a href="@@PLUGINFILE@@/profile.pdf">Profile</a>'],
+            ['type' => 'text', 'text' => '<img src="' . $url . '">'],
+        ];
+        $this->assertNull(collection_editor::save_content($viewid, $draftid,
+            json_encode($blocks, JSON_UNESCAPED_SLASHES)));
+        $blocks[1]['text'] = '<img src="' . str_replace('photo.png', 'fake.png', $url) . '">';
+        $this->assertSame(get_string('itemeditorimagesonly', 'block_exaport'),
+            collection_editor::save_content($viewid, $draftid, json_encode($blocks, JSON_UNESCAPED_SLASHES)));
+        $blocks[1]['text'] = $blocks[0]['text'];
+        $this->assertSame(get_string('itemeditorimagesonly', 'block_exaport'),
+            collection_editor::save_content($viewid, $draftid, json_encode($blocks, JSON_UNESCAPED_SLASHES)));
+    }
+
+    public function test_existing_text_block_media_can_be_kept_but_not_replaced_with_another_non_image(): void {
+        global $DB;
+        $this->setUser($this->owner);
+        $viewid = $this->create_view($this->owner);
+        $contextid = \context_user::instance($this->owner->id)->id;
+        $text = '<audio controls><source src="@@PLUGINFILE@@/audio/voice.mp3"></audio>';
+        $block = ['viewid' => $viewid, 'type' => 'text', 'text' => $text, 'positionx' => 1, 'positiony' => 1];
+        $DB->insert_record('block_exaportviewblock', $block);
+        $file = ['contextid' => $contextid, 'filepath' => '/audio/', 'filename' => 'voice.mp3'];
+        $fs = get_file_storage();
+        $fs->create_file_from_string($file + ['component' => 'block_exaport', 'filearea' => 'view_content',
+            'itemid' => $viewid], 'Original');
+        $draftid = collection_editor::prepare_content_draft($viewid);
+        $block['text'] .= '<p>Edited text</p>';
+        $blocks = json_encode([$block]);
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, $blocks));
+        $fs->get_file($contextid, 'user', 'draft', $draftid, '/audio/', 'voice.mp3')->delete();
+        $fs->create_file_from_string($file + ['component' => 'user', 'filearea' => 'draft', 'itemid' => $draftid], 'Changed');
+        $this->assertSame(get_string('itemeditorimagesonly', 'block_exaport'),
+            collection_editor::save_content($viewid, $draftid, $blocks));
+    }
+
+    public function test_title_save_updates_the_same_collection_and_only_assigns_owned_categories(): void {
+        global $DB;
+        $this->setUser($this->owner);
+        $category = $this->create_category($this->owner);
+        $other = $this->create_category($this->recipient);
+        $view = (object)[
+            'id' => null, 'name' => 'First title', 'timemodified' => time(),
+            'categoryids' => [$category, $category, $other],
+            'description_editor' => ['text' => '<p>Draft</p>', 'format' => FORMAT_HTML, 'itemid' => 0],
+        ];
+        collection_editor::save_title($view);
+        $id = $view->id;
+        $categories = $DB->get_fieldset_select('block_exaportviewcate', 'cateid', 'viewid = ?', [$id]);
+        $this->assertEquals([$category], $categories);
+
+        $view->name = 'Updated title';
+        $view->description_editor['text'] = '<p>Updated</p>';
+        $view->categoryids = [];
+        collection_editor::save_title($view);
+        $saved = $DB->get_record('block_exaportview', ['id' => $id], '*', MUST_EXIST);
+        $this->assertEquals($this->owner->id, $saved->userid);
+        $this->assertSame('Updated title', $saved->name);
+        $this->assertSame('<p>Updated</p>', $saved->description);
+        $this->assertFalse($DB->record_exists('block_exaportviewcate', ['viewid' => $id]));
+    }
+
+    public function test_collection_save_preserves_backslashes_when_rewriting_pasted_images(): void {
+        global $CFG, $DB;
+        $this->setUser($this->owner);
+        $viewid = $this->create_view($this->owner);
+        $contextid = \context_user::instance($this->owner->id)->id;
+        $sourceid = file_get_unused_draft_itemid();
+        $fs = get_file_storage();
+        $source = ['contextid' => $contextid, 'component' => 'user', 'filearea' => 'draft',
+            'itemid' => $sourceid, 'filepath' => '/', 'filename' => 'photo.png'];
+        $fs->create_file_from_pathname($source, $CFG->dirroot . '/pix/moodlelogo.png');
+        $url = \moodle_url::make_draftfile_url($sourceid, '/', 'photo.png')->out(false);
+        $code = '<code>/https?:\/\/example/</code>';
+        $blocks = [
+            ['type' => 'text', 'positionx' => 1, 'text' => $code . '<img src="' . $url . '">'],
+            ['type' => 'personal_information', 'positionx' => 2, 'text' => '<img src="' . $url . '">'],
+            ['type' => 'headline', 'positionx' => 1, 'text' => $url],
+        ];
+
+        // JSON.stringify leaves slashes unescaped. PHP's json_encode escapes them by default.
+        foreach ([JSON_UNESCAPED_SLASHES, 0] as $flags) {
+            $draftid = file_get_unused_draft_itemid();
+            $this->assertNull(collection_editor::save_content($viewid, $draftid, json_encode($blocks, $flags)));
+            $saved = $DB->get_records_menu('block_exaportviewblock', ['viewid' => $viewid], '', 'type, text');
+            $this->assertSame($code . '<img src="@@PLUGINFILE@@/photo.png">', $saved['text']);
+            $this->assertSame('<img src="@@PLUGINFILE@@/photo.png">', $saved['personal_information']);
+            $this->assertSame($url, $saved['headline']);
+            $this->assertTrue($fs->file_exists($contextid, 'block_exaport', 'view_content', $viewid, '/', 'photo.png'));
+        }
+    }
+
+    public function test_invalid_block_data_leaves_existing_content_intact(): void {
+        global $DB;
+        $this->setUser($this->owner);
+        $viewid = $this->create_view($this->owner);
+        $draftid = collection_editor::prepare_content_draft($viewid);
+        $json = json_encode([['type' => 'text', 'text' => 'Keep me']]);
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, $json));
+        try {
+            collection_editor::save_content($viewid, $draftid, '[{"type":"text"},null]');
+            $this->fail('Invalid block accepted');
+        } catch (\invalid_parameter_exception $e) {
+            $this->assertSame('Keep me', $DB->get_field('block_exaportviewblock', 'text', ['viewid' => $viewid], MUST_EXIST));
+        }
+    }
+
+    public function test_text_only_edit_at_quota_does_not_copy_profile_files(): void {
+        $this->setUser($this->owner);
+        $viewid = $this->create_view($this->owner);
+        $contextid = \context_user::instance($this->owner->id)->id;
+        $fs = get_file_storage();
+        $profile = $fs->create_file_from_string(['contextid' => $contextid, 'component' => 'block_exaport',
+            'filearea' => 'personal_information', 'itemid' => $this->owner->id, 'filepath' => '/',
+            'filename' => 'private.pdf'], 'Private profile document');
+        set_config('block_exaport_userquota', $profile->get_filesize());
+
+        $draftid = collection_editor::prepare_content_draft($viewid);
+        $this->assertTrue($fs->is_area_empty($contextid, 'user', 'draft', $draftid));
+        $blocks = json_encode([['type' => 'text', 'text' => '<p>Updated</p>']]);
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, $blocks));
+        $this->assertTrue($fs->is_area_empty($contextid, 'block_exaport', 'view_content', $viewid));
+        $this->assertTrue($fs->file_exists_by_hash($profile->get_pathnamehash()));
+    }
+
+    public function test_collection_quota_counts_pages_and_only_the_net_change(): void {
+        global $CFG, $DB;
+        $this->setUser($this->owner);
+        $viewid = $this->create_view($this->owner);
+        $contextid = \context_user::instance($this->owner->id)->id;
+        $fs = get_file_storage();
+        $file = ['contextid' => $contextid, 'filepath' => '/', 'filename' => 'photo.png'];
+        $image = file_get_contents($CFG->dirroot . '/pix/moodlelogo.png');
+        $fs->create_file_from_string($file + ['component' => 'block_exaport', 'filearea' => 'item_content_text',
+            'itemid' => 1], $image);
+        $draftid = file_get_unused_draft_itemid();
+        $draft = $file + ['component' => 'user', 'filearea' => 'draft', 'itemid' => $draftid];
+        $upload = $fs->create_file_from_string($draft, $image);
+        $url = \moodle_url::make_draftfile_url($draftid, '/', 'photo.png')->out(false);
+        $blocks = json_encode([['type' => 'text', 'text' => '<img src="' . $url . '">']], JSON_UNESCAPED_SLASHES);
+        $error = get_string('userquotalimit', 'error');
+        set_config('block_exaport_userquota', 2 * strlen($image) - 1);
+        $this->assertSame($error, collection_editor::save_content($viewid, $draftid, $blocks));
+        $this->assertTrue($fs->is_area_empty($contextid, 'block_exaport', 'view_content', $viewid));
+        $this->assertFalse($DB->record_exists('block_exaportviewblock', ['viewid' => $viewid]));
+
+        set_config('block_exaport_userquota', 2 * strlen($image));
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, $blocks));
+        $savedid = $DB->get_field('block_exaportviewblock', 'id', ['viewid' => $viewid]);
+        $upload->delete();
+        $larger = $fs->create_file_from_string($draft, $image . 'extra');
+        $this->assertSame($error, collection_editor::save_content($viewid, $draftid, $blocks));
+        $this->assertSame($savedid, $DB->get_field('block_exaportviewblock', 'id', ['viewid' => $viewid]));
+        $this->assertSame($image, $fs->get_file($contextid, 'block_exaport', 'view_content',
+            $viewid, '/', 'photo.png')->get_content());
+
+        set_config('block_exaport_userquota', 1);
+        $larger->delete();
+        $upload = $fs->create_file_from_string($draft, $image);
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, $blocks));
+        $upload->delete();
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, '[]'));
+        $this->assertTrue($fs->is_area_empty($contextid, 'block_exaport', 'view_content', $viewid));
+    }
+
+    public function test_description_quota_includes_pasted_files_and_collection_blocks(): void {
+        global $CFG;
+        $this->setUser($this->owner);
+        $viewid = $this->create_view($this->owner);
+        $contextid = \context_user::instance($this->owner->id)->id;
+        $fs = get_file_storage();
+        $file = ['contextid' => $contextid, 'filepath' => '/', 'filename' => 'photo.png'];
+        $sourceid = file_get_unused_draft_itemid();
+        $image = $fs->create_file_from_pathname($file + ['component' => 'user', 'filearea' => 'draft',
+            'itemid' => $sourceid], $CFG->dirroot . '/pix/moodlelogo.png');
+        $fs->create_file_from_storedfile(['component' => 'block_exaport', 'filearea' => 'view_content',
+            'itemid' => $viewid], $image);
+        $url = \moodle_url::make_draftfile_url($sourceid, '/', 'photo.png')->out(false);
+        $editor = ['itemid' => file_get_unused_draft_itemid(), 'text' => '<img src="' . $url . '">'];
+        set_config('block_exaport_userquota', 2 * $image->get_filesize() - 1);
+        $this->assertSame(get_string('userquotalimit', 'error'), collection_editor::description_file_error(0, $editor));
+        $this->assertSame(get_string('userquotalimit', 'error'), collection_editor::description_file_error($viewid, $editor));
+
+        $fs->create_file_from_storedfile(['component' => 'block_exaport', 'filearea' => 'view',
+            'itemid' => $viewid], $image);
+        $this->assertNull(collection_editor::description_file_error($viewid, $editor));
+        $editor['text'] = '';
+        $this->assertNull(collection_editor::description_file_error($viewid, $editor));
+        $this->assertTrue($fs->file_exists($contextid, 'user', 'draft', $editor['itemid'], '/', 'photo.png'));
+        $this->assertSame(get_string('userquotalimit', 'error'), collection_editor::description_file_error(0, $editor));
+        $this->assertFalse($fs->is_area_empty($contextid, 'block_exaport', 'view', $viewid));
+    }
+
+    public function test_collection_save_keeps_images_but_only_serves_visible_references(): void {
+        global $CFG;
+        $this->setUser($this->owner);
+        $viewid = $this->create_view($this->owner);
+        $context = \context_user::instance($this->owner->id);
+        $contextid = $context->id;
+        $fs = get_file_storage();
+        $draftid = file_get_unused_draft_itemid();
+        $draft = ['contextid' => $contextid, 'component' => 'user', 'filearea' => 'draft', 'itemid' => $draftid,
+            'filepath' => '/nested/', 'filename' => 'shared photo.png'];
+        $fs->create_file_from_pathname($draft, $CFG->dirroot . '/pix/moodlelogo.png');
+        // Moodle accepts trailing whitespace in an image URL.
+        $html = '<img src="@@PLUGINFILE@@/nested/shared%20photo.png ">';
+        $args = ['id', $this->owner->id . '-' . $viewid, 'nested', 'shared photo.png'];
+        $blocks = [
+            ['type' => 'text', 'text' => $html, 'positionx' => 1],
+            ['type' => 'personal_information', 'text' => $html, 'positionx' => 3],
+        ];
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, json_encode($blocks)));
+        $this->assertNotFalse(view_helper::editor_file($context, 'view_content', $args));
+        unset($blocks[0]);
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, json_encode($blocks)));
+        $this->assertFalse(view_helper::editor_file($context, 'view_content', $args));
+        $this->assertTrue($fs->file_exists($contextid, 'block_exaport', 'view_content',
+            $viewid, '/nested/', 'shared photo.png'));
+        $blocks[1] = ['type' => 'media', 'text' => '<video poster="@@PLUGINFILE@@/nested/shared%20photo.png"></video>'];
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, json_encode($blocks)));
+        $this->assertFalse($fs->is_area_empty($contextid, 'block_exaport', 'view_content', $viewid));
+        $blocks[1] = ['type' => 'personal_information', 'picture' => '@@PLUGINFILE@@/nested/shared photo.png'];
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, json_encode($blocks)));
+        $this->assertFalse($fs->is_area_empty($contextid, 'block_exaport', 'view_content', $viewid));
+        $blocks[1] = ['type' => 'text', 'text' => '<a href="@@PLUGINFILE@@/nested/shared photo.png#detail">Link</a>'];
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, json_encode($blocks)));
+        $this->assertFalse($fs->is_area_empty($contextid, 'block_exaport', 'view_content', $viewid));
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, '[]'));
+        $this->assertFalse(view_helper::editor_file($context, 'view_content', $args));
+        $this->assertTrue($fs->file_exists($contextid, 'block_exaport', 'view_content',
+            $viewid, '/nested/', 'shared photo.png'));
+        view_helper::delete_editor_files($this->owner->id, $viewid);
+        $this->assertTrue($fs->is_area_empty($contextid, 'block_exaport', 'view_content', $viewid));
+    }
+
+    public function test_content_limit_counts_files_across_the_whole_draft(): void {
+        global $CFG;
+        $this->setUser($this->owner);
+        $viewid = $this->create_view($this->owner);
+        $draftid = file_get_unused_draft_itemid();
+        $draft = ['contextid' => \context_user::instance($this->owner->id)->id, 'component' => 'user',
+            'filearea' => 'draft', 'itemid' => $draftid, 'filepath' => '/nested/'];
+        $fs = get_file_storage();
+        for ($i = 1; $i <= collection_editor::MAX_CONTENT_FILES; $i++) {
+            $fs->create_file_from_string($draft + ['filename' => "file$i.txt"], 'Profile');
+        }
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, '[]'));
+        $extra = $fs->create_file_from_pathname($draft + ['filename' => 'unused.png'],
+            $CFG->dirroot . '/pix/moodlelogo.png');
+        $this->assertSame(get_string('maxfilesreached', 'moodle', collection_editor::MAX_CONTENT_FILES),
+            collection_editor::save_content($viewid, $draftid, '[]'));
+        $this->assertTrue($fs->file_exists($draft['contextid'], 'user', 'draft', $draftid, '/nested/', 'unused.png'));
+        $extra->delete();
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, '[]'));
+    }
+
+    public function test_lower_upload_limit_keeps_the_saved_image_and_rejects_replacement(): void {
+        global $CFG;
+        $this->setUser($this->owner);
+        $viewid = $this->create_view($this->owner);
+        $contextid = \context_user::instance($this->owner->id)->id;
+        $fs = get_file_storage();
+        $file = ['contextid' => $contextid, 'filepath' => '/', 'filename' => 'photo.png', 'userid' => $this->owner->id];
+        $bytes = file_get_contents($CFG->dirroot . '/pix/moodlelogo.png');
+        $original = $fs->create_file_from_string($file + ['component' => 'block_exaport', 'filearea' => 'view_content',
+            'itemid' => $viewid], $bytes);
+        set_config('block_exaport_max_uploadfile_size', 10);
+        $draftid = collection_editor::prepare_content_draft($viewid);
+        $blocks = json_encode([['type' => 'text', 'text' => '<img src="@@PLUGINFILE@@/photo.png">']],
+            JSON_UNESCAPED_SLASHES);
+        $this->assertNull(collection_editor::save_content($viewid, $draftid, $blocks));
+        $fs->get_file($contextid, 'user', 'draft', $draftid, '/', 'photo.png')->delete();
+        $fs->create_file_from_string($file + ['component' => 'user', 'filearea' => 'draft', 'itemid' => $draftid],
+            $bytes . 'changed');
+        $error = get_string('maxbytesfile', 'error', (object)['file' => 'photo.png', 'size' => display_size(10)]);
+        $this->assertSame($error, collection_editor::save_content($viewid, $draftid, $blocks));
+        $this->assertSame(get_string('invalidfile', 'error'),
+            collection_editor::save_content($viewid, file_get_unused_draft_itemid(), $blocks));
+        $this->assertSame($bytes, $fs->get_file_by_hash($original->get_pathnamehash())->get_content());
     }
 
     public function test_view_url_rewrite_skips_unsaved_collection(): void {
