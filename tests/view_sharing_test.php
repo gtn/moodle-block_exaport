@@ -324,10 +324,10 @@ final class view_sharing_test extends \advanced_testcase {
     }
 
     public function test_view_url_rewrite_skips_unsaved_collection(): void {
-        global $DB;
+        global $CFG, $DB;
 
         $this->setUser($this->owner);
-        $content = '<img src="https://example.invalid/pluginfile.php/123/block_exaport/resume_editor_cover/1/cover.png">';
+        $content = '<img src="' . $CFG->wwwroot . '/pluginfile.php/123/block_exaport/resume_editor_cover/1/cover.png">';
         $reads = $DB->perf_get_reads();
         $this->assertSame($content, block_exaport_add_view_access_parameter_to_url($content, (object)['id' => null]));
         $this->assertSame($content, block_exaport_add_view_access_parameter_to_url($content, new \stdClass()));
@@ -335,9 +335,10 @@ final class view_sharing_test extends \advanced_testcase {
     }
 
     public function test_view_url_rewrite_validates_saved_collection_access(): void {
+        global $CFG;
         $viewid = $this->create_view($this->owner);
         $access = 'id/' . $this->owner->id . '-' . $viewid;
-        $url = 'https://example.invalid/pluginfile.php/123/block_exaport/resume_editor_cover/1/cover.png';
+        $url = $CFG->wwwroot . '/pluginfile.php/123/block_exaport/resume_editor_cover/1/cover.png';
         $content = '<img src="' . $url . '">';
 
         $this->setUser($this->owner);
@@ -346,6 +347,41 @@ final class view_sharing_test extends \advanced_testcase {
             block_exaport_add_view_access_parameter_to_url($content, (object)['id' => $viewid])
         );
 
+        $this->setUser($this->recipient);
+        $this->assertSame($content, block_exaport_add_view_access_parameter_to_url($content, $access));
+    }
+
+    public function test_only_local_cv_files_receive_collection_access(): void {
+        global $CFG;
+        $this->setUser($this->owner);
+        $access = 'id/' . $this->owner->id . '-' . $this->create_view($this->owner);
+        $CFG->wwwroot = 'https://example.invalid:8443/moodle';
+        $base = $CFG->wwwroot . '/pluginfile.php';
+        $path = '/123/block_exaport/resume_editor_cover/1/cover.png';
+        $link = $base . '?file=' . rawurlencode($path) . '&amp;forcedownload=1';
+        $html = '<a href="' . $link . '#page">CV</a>';
+        $this->assertSame('<a href="' . $link . '&amp;access=' . rawurlencode($access) . '#page">CV</a>',
+            block_exaport_add_view_access_parameter_to_url($html, $access, ['src', 'href']));
+
+        $unchanged = '<img src="https://other.invalid/pluginfile.php' . $path . '">' .
+            '<a href="https://example.invalid/moodle/pluginfile.php' . $path . '">Different port</a>' .
+            '<a href="' . $base . '/123/block_exaport/view_content/' . $access . '/notes.pdf#page">Notes</a>' .
+            '<img src="' . $base . $path . '?access=existing">' .
+            '<img src="' . $base . $path . '?preview[][]=1">' .
+            '<span data-src="' . $base . $path . '">Text</span>';
+        $this->assertSame($unchanged,
+            block_exaport_add_view_access_parameter_to_url($unchanged, $access, ['src', 'href']));
+    }
+
+    public function test_cv_editing_access_is_only_added_for_the_owner(): void {
+        global $CFG, $DB;
+        $id = $DB->insert_record('block_exaportresume', ['user_id' => $this->owner->id]);
+        $access = 'resume/' . $id . '/' . $this->owner->id;
+        $url = $CFG->wwwroot . '/pluginfile.php/123/block_exaport/resume_editor_cover/' . $id . '/cover.png';
+        $content = '<img src="' . $url . '">';
+        $this->setUser($this->owner);
+        $this->assertSame('<img src="' . $url . '?access=' . rawurlencode($access) . '">',
+            block_exaport_add_view_access_parameter_to_url($content, $access));
         $this->setUser($this->recipient);
         $this->assertSame($content, block_exaport_add_view_access_parameter_to_url($content, $access));
     }

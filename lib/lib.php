@@ -19,6 +19,7 @@ defined('MOODLE_INTERNAL') || die();
 
 use block_exaport\globals as g;
 use block_exaport\item_category_helper;
+use block_exaport\local\editor_files;
 use core_privacy\local\request\transform;
 use function block_exaport\common\print_error;
 
@@ -3188,59 +3189,54 @@ function block_exaport_layout_borderwidths() {
 }
 
 /**
- * @param $content
- * @param string|object $accessOrView
- * @param $forAttributes
- * @return array|mixed|string|string[]|null
+ * Add the current grant only to local CV editor files. Collection files already carry their own access path.
+ *
+ * @param string|null $content Editor HTML.
+ * @param string|object $accessOrView CV or Collection access string, or the owner's Collection.
+ * @param array $forAttributes URL attributes to update.
+ * @return string|null
  */
 function block_exaport_add_view_access_parameter_to_url($content, $accessOrView, $forAttributes = ['src']) {
     global $USER, $DB;
-    if (!$accessOrView) {
+    if (!$accessOrView || !str_contains($content ?? '', 'resume_editor_')) {
         return $content;
     }
+    $access = $accessOrView;
     if (is_object($accessOrView)) {
         if (empty($accessOrView->id)) {
             return $content;
         }
         $access = 'id/' . $USER->id . '-' . $accessOrView->id;
-        $accessOrView = $access; // to check the access to the view again
     }
-    // check access
-    if (is_string($accessOrView)) {
-        if (strpos($accessOrView, 'resume') !== false) {
-            $resumeattrs = explode('/', $accessOrView);
-            $resumeid = $resumeattrs[1];
-            $resume = $DB->get_record('block_exaportresume', array("id" => $resumeid));
-            if ($resume->user_id == $USER->id && $resume->user_id == $resumeattrs[2]) {
-                $access = $accessOrView;
-            }
-        } else {
-            $view = block_exaport_get_view_from_access($accessOrView);
-            $access = $accessOrView;
-            if (!$view) {
-                return $content;
-            }
+    if (preg_match('~^resume/(\d+)/(\d+)$~D', $access, $matches)) {
+        if ((int)$matches[2] !== (int)$USER->id ||
+                !$DB->record_exists('block_exaportresume', ['id' => $matches[1], 'user_id' => $USER->id])) {
+            return $content;
         }
-    }
-    if (!$access) {
+    } else if (!block_exaport_get_view_from_access($access)) {
         return $content;
     }
-    $addParams = [
-        'access' => $access,
-    ];
-    $pattern = '/(' . implode('|', $forAttributes) . ')=["\']([^"\']+)["\']/';
-    $content = preg_replace_callback($pattern, function($matches) use ($addParams) {
-        $url = $matches[2];
-        $parsedUrl = parse_url($url);
-        $query = isset($parsedUrl['query']) ? $parsedUrl['query'] : '';
-        parse_str($query, $urlParams);
-        $urlParams = array_merge($addParams, $urlParams); // If 'access' parameter exists - keep it, not change
-        $parsedUrl['query'] = http_build_query($urlParams);
-        $newUrl = $parsedUrl['scheme'] . '://' . $parsedUrl['host'] . $parsedUrl['path'] . '?' . $parsedUrl['query'];
-        return $matches[1] . '="' . $newUrl . '"';
-    }, $content);
 
-    return $content;
+    $body = editor_files::body($content);
+    $changed = false;
+    foreach ((new DOMXPath($body->ownerDocument))->query('//@src | //a/@href') as $attribute) {
+        if (!in_array($attribute->name, $forAttributes, true)) {
+            continue;
+        }
+        try {
+            $url = new moodle_url($attribute->value);
+        } catch (moodle_exception $e) {
+            continue;
+        }
+        $path = editor_files::pluginfile_path($url);
+        if ($url->get_param('access') !== null || !preg_match('~^/\d+/block_exaport/resume_editor_[a-z]+/\d+/~', $path)) {
+            continue;
+        }
+        $url->param('access', $access);
+        $attribute->ownerElement->setAttribute($attribute->name, $url->out(false));
+        $changed = true;
+    }
+    return $changed ? editor_files::html($body) : $content;
 }
 
 /**
