@@ -349,15 +349,6 @@ function block_exaport_get_authorized_file(context $context, string $filearea, a
             $fs = get_file_storage();
             $file = $fs->get_file(context_user::instance($viewuser)->id, 'block_exaport', $filearea, $id, '/', $filename);
             return $file;
-        case 'pdf_fontfamily':
-            $filename = array_pop($args);
-            $itemid = array_pop($args); // Always 0.
-
-            // Get file.
-            $fs = get_file_storage();
-            $file = $fs->get_file(context_system::instance()->id, 'block_exaport', 'pdf_fontfamily', $itemid, '/', $filename);
-
-            return $file;
         default:
             return false;
     }

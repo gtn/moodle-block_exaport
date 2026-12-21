@@ -23,6 +23,7 @@ defined('MOODLE_INTERNAL') || die();
 // the standalone-page bootstrap that loads the procedural content helpers.
 require_once(__DIR__ . '/../../lib/item_content_helpers.php');
 
+use block_exaport\local\collection_pdf;
 use context_user;
 use moodle_url;
 use renderable;
@@ -79,6 +80,7 @@ class item_content_blocks implements renderable, templatable {
      * @param bool $showaddbutton Whether the visual add control should be shown.
      * @param bool $showheading Whether the section should render its own heading.
      * @param string|null $access Optional Exaport access path used in pluginfile URLs.
+     * @param collection_pdf|null $pdf Collection export receiving generated attachment links.
      */
     public function __construct(
         array $blocks,
@@ -86,7 +88,8 @@ class item_content_blocks implements renderable, templatable {
         int $ownerid,
         bool $showaddbutton = true,
         bool $showheading = true,
-        ?string $access = null
+        ?string $access = null,
+        private readonly ?collection_pdf $pdf = null
     ) {
         $this->blocks = $blocks;
         $this->addurl = $addurl;
@@ -254,29 +257,39 @@ class item_content_blocks implements renderable, templatable {
         $data = $data ?? $this->export_for_template($output);
         $html = '';
         foreach ($data['blocks'] as $block) {
-            $html .= \html_writer::start_div('exaport-item-content-pdf');
+            $files = $block['files'] ?? [];
+            // Short photo captions stay on the same printed page as the image.
+            $photo = count($files) === 1 && !empty($files[0]['isimage']) && $block['title'] !== ''
+                && $block['content'] === '' && empty($block['linkurl']);
+            // TCPDF adds a blank line for each nested wrapper. Only group a caption with its photo.
+            if ($photo) {
+                $html .= \html_writer::start_tag('figure', ['class' => 'exaport-item-content-pdf']);
+            }
             if ($block['title'] !== '') {
-                $html .= \html_writer::tag('strong', $block['title']);
+                $html .= \html_writer::tag('h4', s($block['title']));
             }
             if ($block['content'] !== '') {
-                $html .= \html_writer::div($block['content']);
+                $html .= $block['title'] !== '' ? $block['content'] : \html_writer::div($block['content']);
             }
             if (!empty($block['linkurl'])) {
-                $html .= \html_writer::div(\html_writer::link($block['linkurl'], $block['linkurl']));
+                $html .= \html_writer::div(\html_writer::link($block['linkurl'], s($block['linkurl'])));
             }
-            foreach ($block['files'] ?? [] as $file) {
+            foreach ($files as $file) {
                 if ($file['isimage']) {
-                    $html .= \html_writer::empty_tag('img', [
+                    $image = \html_writer::empty_tag('img', [
                         'src' => $file['url'],
                         'alt' => $file['name'],
                         'class' => 'exaport-item-content-thumbnail',
                     ]);
+                    $html .= $photo ? $image : \html_writer::div($image);
                 } else {
-                    $html .= \html_writer::div(\html_writer::link($file['url'], $file['name']) .
-                        ' (' . s($file['size']) . ')', 'exaport-item-content-file');
+                    $name = $this->pdf?->attachment_link($file['url'], $file['name']) ?? s($file['name']);
+                    $html .= \html_writer::div($name . ' (' . s($file['size']) . ')', 'exaport-item-content-file');
                 }
             }
-            $html .= \html_writer::end_div();
+            if ($photo) {
+                $html .= \html_writer::end_tag('figure');
+            }
         }
         return $html;
     }
@@ -419,7 +432,7 @@ class item_content_blocks implements renderable, templatable {
                 $route = $access . '/itemid/' . (int)$block->itemid . '/blockid/' . (int)$block->id;
                 $viewid = str_starts_with($access, 'view/category/') ? optional_param('viewid', 0, PARAM_INT) : 0;
                 $content = \block_exaport\local\editor_files::rewrite(
-                    $content, $ownercontext, 'item_content_text', $route, $viewid);
+                    $content, $ownercontext, 'item_content_text', $route, $viewid, $this->pdf);
             } else {
                 $content = file_rewrite_pluginfile_urls($content, 'pluginfile.php', $ownercontext->id,
                     'block_exaport', 'item_content_text', (int)$block->id);

@@ -17,6 +17,7 @@
 
 namespace block_exaport;
 
+use block_exaport\local\collection_pdf;
 use block_exaport\local\editor_files;
 
 defined('MOODLE_INTERNAL') || die();
@@ -60,12 +61,13 @@ class view_helper {
     }
 
     /** Rewrite only local references, using the Collection reader's current grant. */
-    public static function format_editor_text(\stdClass $view, string $access, string $html, string $filearea): string {
+    public static function format_editor_text(\stdClass $view, string $access, string $html, string $filearea,
+            ?collection_pdf $pdf = null): string {
         if (str_contains($html, '@@PLUGINFILE@@/')) {
             $context = \context_user::instance($view->userid);
             $access = $access ?: 'id/' . $view->userid . '-' . $view->id;
             $html = editor_files::rewrite($html, $context, $filearea, $access,
-                str_starts_with($access, 'category/') ? $view->id : 0);
+                str_starts_with($access, 'category/') ? $view->id : 0, $pdf);
         }
         return format_text($html, FORMAT_HTML);
     }

@@ -1,0 +1,555 @@
+<?php
+// This file is part of Moodle - https://moodle.org/.
+// Licensed under the GNU GPL v3 or later.
+
+namespace block_exaport\local;
+
+use DOMElement;
+use DOMNode;
+use DOMText;
+use html_writer;
+
+defined('MOODLE_INTERNAL') || die();
+
+require_once(__DIR__ . '/../../lib/pdf_helpers.php');
+
+/**
+ * Prepare a printable Collection for HTML preview and Moodle's TCPDF generator.
+ *
+ * @package block_exaport
+ * @copyright 2026 GTN GmbH
+ * @license http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+final class collection_pdf {
+    /** Content tags supported by both the browser and TCPDF. */
+    private const TEXT_TAGS = [
+        'b', 'blockquote', 'code', 'div', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+        'i', 'li', 'ol', 'p', 'pre', 's', 'span', 'strong', 'sub', 'sup', 'table', 'td', 'th', 'tr', 'u', 'ul',
+    ];
+
+    /** Interactive elements and non-content that do not belong in the static document. */
+    private const OMIT_TAGS = [
+        'audio', 'button', 'canvas', 'form', 'input', 'link', 'meta', 'object', 'script', 'select', 'style', 'svg', 'textarea',
+    ];
+
+    /** Heading size relative to the selected body font (points) and ink colour for both print renderers. */
+    private const HEADINGS = [
+        'h1' => [9, '#172b43'],
+        'h2' => [4, '#126475'],
+        'h3' => [2, '#172b43'],
+        'h4' => [0, '#475569'],
+        'h5' => [-1, '#475569'],
+        'h6' => [-2, '#475569'],
+    ];
+
+    /** Leave room for the reflection or caption near a photo. */
+    private const MAX_IMAGE_HEIGHT_FRACTION = 0.42;
+
+    /** Room for the card border and the outer frame at an automatic page break, in millimetres. */
+    private const FRAME_PADDING = 6;
+
+    /** Light borders shared by the frame, column dividers and cards. */
+    private const BORDER = ['width' => 0.2, 'color' => [203, 213, 225]];
+
+    /** @var \pdf Moodle's PDF document. */
+    private \pdf $pdf;
+
+    /** @var float Body font size in points for both renderers. */
+    private readonly float $fontsize;
+
+    /** @var array<string, \stored_file> Images supplied by the Collection reader from known records. */
+    private array $images = [];
+
+    /** @var array<string, true> Download URLs generated for this Collection's files. */
+    private array $attachments = [];
+
+    /** @var bool Show one preview notice if this document omitted remotely hosted images. */
+    private bool $externalimages = false;
+
+    /** @var bool Internal links require a Moodle login and carry no share credentials. */
+    private readonly bool $internal;
+
+    /**
+     * @param array $settings Validated Collection PDF settings.
+     * @param string $access Access string of the authorised Collection.
+     */
+    public function __construct(private readonly array $settings, private readonly string $access) {
+        global $CFG;
+        require_once($CFG->libdir . '/pdflib.php');
+        $this->internal = (bool)preg_match('~\Aid/[0-9]+-[0-9]+\z~', $access);
+
+        $orientation = $settings['pageorient'] === 'landscape' ? 'L' : 'P';
+        $this->pdf = new \pdf($orientation, 'mm', strtoupper($settings['pagesize']));
+        $this->pdf->setPrintHeader(false);
+        $this->pdf->setPrintFooter(true);
+        $this->pdf->SetMargins(6, 10 + self::FRAME_PADDING, 6);
+        $this->pdf->SetFooterMargin(8);
+        $this->pdf->SetAutoPageBreak(true, 16 + self::FRAME_PADDING);
+        // Collections store CSS pixels. TCPDF uses 72 points per 96 CSS pixels.
+        $this->fontsize = $settings['fontsize'] * 72 / 96;
+        $this->pdf->SetFont($settings['fontfamily'], '', $this->fontsize);
+        $this->pdf->setFooterFont([$settings['fontfamily'], '', 8]);
+        $this->pdf->setFooterData([71, 85, 105], [203, 213, 225]);
+        // TCPDF expresses space before and after each tag in multiples of the line height.
+        $this->pdf->setHtmlVSpace([
+            'h1' => [['n' => 0], ['n' => 0.2]],
+            'h2' => [['n' => 0], ['n' => 0]],
+            'h3' => [['n' => 0], ['n' => 0.5]],
+            'h4' => [['n' => 0.65], ['n' => 0.4]],
+            'p' => [['n' => 0], ['n' => 0.5]],
+        ]);
+    }
+
+    /**
+     * Supply the image of a badge already selected and visible in the Collection.
+     *
+     * @param string $url URL used in the block markup.
+     * @param \context $context Context of the visible badge.
+     * @param int $badgeid Badge ID.
+     */
+    public function add_badge_image(string $url, \context $context, int $badgeid): void {
+        $file = get_file_storage()->get_file($context->id, 'badges', 'badgeimage', $badgeid, '/', 'f1.png');
+        if ($file) {
+            $this->images[$url] = $file;
+        }
+    }
+
+    /**
+     * Only link attachments for internal Collection IDs. Moodle checks the reader's access on download.
+     * Public Collection, public Category and email links carry transferable credentials.
+     *
+     * @param string $url Pluginfile URL generated by the Page file block.
+     * @param string $name Stored filename.
+     * @return string Linked or plain filename.
+     */
+    public function attachment_link(string $url, string $name): string {
+        if (!$this->internal) {
+            return s($name);
+        }
+
+        $download = new \moodle_url($url);
+        // The browser uses this hash for cache invalidation. The PDF needs no file fingerprint.
+        $download->remove_params('contenthash');
+        $this->attachments[$download->out(false)] = true;
+        return html_writer::link($download, s($name));
+    }
+
+    /** Only the editor's local file rewriter can register a link. Pasted pluginfile URLs stay unlinked. */
+    public function register_editor_link(string $url): void {
+        if ($this->internal && !isset($this->attachments[$url])
+                && block_exaport_get_pdf_file($url, $this->access, image: false)) {
+            $this->attachments[$url] = true;
+        }
+    }
+
+    /**
+     * Build the print HTML shared by the preview and download.
+     *
+     * @param string $title Formatted Collection title.
+     * @param string $description Formatted Collection description.
+     * @param array $columns Blocks grouped by column, with their HTML and headline flag.
+     * @param int[] $weights Relative column widths from the Collection layout.
+     * @param \stdClass $owner Collection owner.
+     * @return array Cleaned blocks and shared layout measurements in millimetres.
+     */
+    public function prepare(string $title, string $description, array $columns, array $weights, \stdClass $owner): array {
+        $this->externalimages = false;
+        $margins = $this->pdf->getMargins();
+        $width = $this->pdf->getPageWidth() - $margins['left'] - $margins['right'];
+        $inset = min(4, $width * 0.02);
+        $cover = html_writer::tag('h1', $title) . $this->metadata($owner) . $description;
+        $document = [
+            'headerhtml' => $this->prepare_html($cover, $width - 4 * $inset),
+            'width' => $width,
+            'inset' => $inset,
+            'columns' => [],
+        ];
+
+        // Allow for padding on both the grid and the column before fitting the images inside each card.
+        $unit = ($width - 2 * $inset) / array_sum($weights);
+        foreach ($columns as $index => $blocks) {
+            $columnwidth = $unit * $weights[$index];
+            $blockwidth = $columnwidth - 2 * $inset;
+            $padding = min($inset, $blockwidth * 0.05, 0.8 * $this->pdf->getFontSize());
+            $sections = [];
+            foreach ($blocks as $block) {
+                $html = $this->prepare_html($block['html'], $blockwidth - 2 * $padding);
+                if ($html !== '') {
+                    $sections[] = ['html' => $html, 'headline' => !empty($block['headline'])];
+                }
+            }
+            $document['columns'][] = ['width' => $columnwidth, 'padding' => $padding, 'blocks' => $sections];
+        }
+        $document['externalimages'] = $this->externalimages;
+        return $document;
+    }
+
+    /**
+     * Display the document at the selected paper size, with a browser fallback for the PDF font.
+     *
+     * @return array Preview paper width and its inline styles.
+     */
+    public function preview_paper(): array {
+        $font = match ($this->settings['fontfamily']) {
+            'freeserif' => 'FreeSerif, "Times New Roman", serif',
+            'freemono' => 'FreeMono, "Courier New", monospace',
+            'times' => 'Times, "Times New Roman", serif',
+            'courier' => 'Courier, "Courier New", monospace',
+            'helvetica' => 'Helvetica, Arial, sans-serif',
+            default => 'FreeSans, Arial, sans-serif',
+        };
+        $width = self::mm($this->pdf->getPageWidth());
+        return [
+            'width' => $width,
+            'style' => '--exaport-pdf-paper-width: ' . $width
+                . '; font-size: ' . $this->fontsize . 'pt; font-family: ' . $font,
+        ];
+    }
+
+    /**
+     * Express layout and image dimensions in a unit shared by CSS and TCPDF.
+     *
+     * @param float $size Dimension in millimetres.
+     * @return string CSS dimension.
+     */
+    private static function mm(float $size): string {
+        return number_format($size, 3, '.', '') . 'mm';
+    }
+
+    /**
+     * Draw the same prepared cards as the HTML preview. TCPDF cannot draw CSS grid or block borders.
+     *
+     * @param array $document Output of prepare().
+     */
+    private function render_document(array $document): void {
+        $pdf = $this->pdf;
+        $pdf->AddPage();
+        $margins = $pdf->getMargins();
+        $left = $margins['left'];
+        $bottom = $pdf->getPageHeight() - $margins['bottom'];
+        $inset = $document['inset'];
+        $frametop = $margins['top'] - self::FRAME_PADDING;
+        $framebottom = $bottom + self::FRAME_PADDING;
+        $lineheight = $pdf->getCellHeight($pdf->getFontSize(), false);
+        $pdf->setLineStyle(self::BORDER);
+        $pdf->SetFillColor(247, 249, 251);
+        $pdf->SetTextColor(71, 85, 105);
+        $pdf->setCellPaddings(2 * $inset, $inset, 2 * $inset, $inset);
+        $pdf->writeHTMLCell($document['width'], 0, $left, $frametop, $document['headerhtml'], 'B', 1, true);
+        $pdf->SetTextColor(17, 17, 17);
+
+        // Each column flows from the same point. TCPDF reuses continuation pages created by earlier columns.
+        $firstpage = $pdf->getPage();
+        $top = $pdf->GetY();
+        $end = [$firstpage, $top];
+        $x = $left + $inset;
+        $dividers = [];
+        foreach ($document['columns'] as $index => $column) {
+            if ($index > 0) {
+                $dividers[] = $x;
+            }
+            $pdf->setPage($firstpage);
+            $pdf->SetY($top + $inset);
+            $width = $column['width'] - 2 * $inset;
+            foreach ($column['blocks'] as $block) {
+                // Leave room under a heading so it does not sit alone above the footer.
+                $lines = $block['headline'] ? 3 : 1;
+                if ($pdf->GetY() + $lines * $lineheight + 2 * $column['padding'] > $bottom) {
+                    $pdf->AddPage();
+                    $pdf->SetY($margins['top']);
+                }
+                $this->render_block($block, $x + $inset, $width, $column['padding']);
+                $pdf->Ln($inset);
+            }
+            $end = max($end, [$pdf->getPage(), $pdf->GetY()]);
+            $x += $column['width'];
+        }
+
+        // Draw the frame only once we know where the longest column ends.
+        [$lastpage, $lasty] = $end;
+        for ($page = 1; $page <= $lastpage; $page++) {
+            $pdf->setPage($page);
+            $y = $page === $lastpage ? min($framebottom, $lasty) : $framebottom;
+            $pdf->setLineStyle(self::BORDER);
+            $pdf->RoundedRect($left, $frametop, $document['width'], $y - $frametop, 2);
+            if ($page >= $firstpage) {
+                foreach ($dividers as $divider) {
+                    $pdf->Line($divider, $page === $firstpage ? $top : $frametop, $divider, $y);
+                }
+            }
+        }
+    }
+
+    /**
+     * Draw a block in its own column. Long cards can continue over several sheets.
+     */
+    private function render_block(array $block, float $x, float $width, float $padding): void {
+        $pdf = $this->pdf;
+        $start = $pdf->getPage();
+        $y = $pdf->GetY();
+        // Headings need only a left indent for the blue line. Cards have padding on every side.
+        $paddingall = $block['headline'] ? 0 : $padding;
+        $pdf->setCellPaddings($padding, $paddingall, $paddingall, $paddingall);
+        // In a short card the block title itself can be the photo caption.
+        $html = $block['html'];
+        $photo = self::single_photo($html);
+        if ($photo) {
+            $html = html_writer::tag('div', $html, ['nobr' => 'true']);
+        }
+        $pdf->writeHTMLCell($width, 0, $x, $y, $html, 0, 1);
+
+        $last = $pdf->getPage();
+        $end = $pdf->GetY();
+        $margins = $pdf->getMargins();
+        $bottom = $pdf->getPageHeight() - $margins['bottom'];
+        if ($photo && $last === $start + 1) {
+            // TCPDF moved the whole card. Start its border on the same sheet.
+            $start = $last;
+            $y = $margins['top'] - $paddingall;
+        }
+        for ($page = $start; $page <= $last; $page++) {
+            $pdf->setPage($page);
+            $top = $page === $start ? $y : $margins['top'] - $paddingall;
+            $base = $page === $last ? min($end, $bottom + $paddingall) : $bottom + $paddingall;
+            if ($block['headline']) {
+                $pdf->Line($x, $top, $x, $base, ['width' => 0.8, 'color' => [15, 108, 191]]);
+            } else {
+                $pdf->setLineStyle(self::BORDER);
+                $pdf->RoundedRect($x, $top, $width, $base - $top, 1.5);
+            }
+        }
+        $pdf->SetY($end);
+    }
+
+    /** Keep one image and a short caption together. Longer blocks must be free to break across pages. */
+    private static function single_photo(string $html): bool {
+        return substr_count($html, '<img ') === 1 && \core_text::strlen(trim(strip_tags($html))) <= 100;
+    }
+
+    /**
+     * Render and serve the authorised document without placing it in a shared file area.
+     *
+     * @param string $title Formatted Collection title.
+     * @param array $document The same prepared content used by the preview.
+     */
+    public function download(string $title, array $document): never {
+        $title = html_to_text($title, 0, false);
+        $this->pdf->SetTitle($title);
+        \core\session\manager::write_close();
+        $this->render_document($document);
+        $bytes = $this->pdf->Output('', 'S');
+        $filename = (clean_filename($title) ?: 'portfolio') . '.pdf';
+        // Do not cache documents served through a revocable share, even over HTTPS.
+        send_headers('application/pdf', false);
+        \core_form\util::form_download_complete();
+        header('Content-Disposition: attachment; filename="' . $filename . '"');
+        readstring_accel($bytes, 'application/pdf');
+        exit;
+    }
+
+    /**
+     * Produce the author information selected by the Collection owner and visible to the reader.
+     *
+     * @param \stdClass $owner Collection owner.
+     * @return string HTML for the start of the document.
+     */
+    private function metadata(\stdClass $owner): string {
+        global $CFG;
+
+        if (!$this->settings['showmetadata']) {
+            return '';
+        }
+
+        $requested = ['fullname', 'email', 'phone1', 'phone2', 'profileimageurl'];
+        if (method_exists(\core\user::class, 'get_user_details')) {
+            $details = \core\user::get_user_details($owner, null, $requested);
+        } else {
+            require_once($CFG->dirroot . '/user/lib.php');
+            $details = user_get_user_details($owner, null, $requested);
+        }
+        $fields = ['fullname' => 'showusername', 'email' => 'showuseremail', 'phone1' => 'showuserphone',
+            'phone2' => 'showuserphone'];
+        $lines = [];
+        foreach ($fields as $field => $setting) {
+            if ($this->settings[$setting] && !empty($details[$field])) {
+                $lines[] = s($details[$field]);
+            }
+        }
+
+        // Moodle supplies a profile URL only if permitted. Use the same policy as its icon handler.
+        $picture = '';
+        if ($this->settings['showuserpicture'] && !empty($details['profileimageurl']) && $owner->picture
+                && \core\output\user_picture::allow_view((int)$owner->id)) {
+            $context = \context_user::instance($owner->id);
+            $fs = get_file_storage();
+            $file = $fs->get_file($context->id, 'user', 'icon', 0, '/', 'f1.png')
+                ?: $fs->get_file($context->id, 'user', 'icon', 0, '/', 'f1.jpg');
+            if ($file) {
+                $url = $details['profileimageurl'];
+                $this->images[$url] = $file;
+                $picture = html_writer::empty_tag('img', ['src' => $url, 'alt' => '']);
+            }
+        }
+
+        return ($lines ? html_writer::tag('p', implode('<br>', $lines)) : '') . $picture;
+    }
+
+    /**
+     * Build the same limited HTML for both renderers. TCPDF must never interpret author-supplied asset URLs or attributes.
+     *
+     * @param string $html Formatted Collection HTML.
+     * @param float $width Available width in the PDF, in millimetres.
+     * @return string Print markup.
+     */
+    private function prepare_html(string $html, float $width): string {
+        if (trim($html) === '') {
+            return '';
+        }
+        return trim($this->prepare_children(editor_files::body($html), $width));
+    }
+
+    /**
+     * Keep text structure and rebuild links and images with trusted attributes.
+     *
+     * @param DOMNode $parent Node whose children to prepare.
+     * @param float $width Available width in the PDF, in millimetres.
+     * @return string Print markup.
+     */
+    private function prepare_children(DOMNode $parent, float $width): string {
+        $html = '';
+        foreach ($parent->childNodes as $node) {
+            if ($node instanceof DOMText) {
+                $html .= s($node->nodeValue);
+                continue;
+            }
+            if (!$node instanceof DOMElement || in_array($node->tagName, self::OMIT_TAGS, true)) {
+                continue;
+            }
+
+            $html .= $this->prepare_element($node, $width);
+        }
+        return $html;
+    }
+
+    /**
+     * Rebuild only supported tags. Never pass user styles, resource attributes or TCPDF commands through.
+     */
+    private function prepare_element(DOMElement $node, float $width): string {
+        $tag = $node->tagName;
+        switch ($tag) {
+            case 'img':
+                return $this->prepare_image($node, $width);
+            case 'br':
+            case 'hr':
+                return html_writer::empty_tag($tag);
+            case 'video':
+            case 'iframe':
+                $source = $node->getAttribute('src') ?: $node->getElementsByTagName('source')->item(0)?->getAttribute('src');
+                $url = $this->portable_url($source ?? '');
+                $label = get_string('collection_pdf_media', 'block_exaport');
+                $link = $url === '' ? $label : html_writer::link($url, $label, ['rel' => 'noreferrer']);
+                return html_writer::tag('p', $link);
+        }
+
+        $content = $this->prepare_children($node, $width);
+        $attributes = [];
+        if ($tag === 'a') {
+            $href = $node->getAttribute('href');
+            // Only exact, server-generated attachments can bypass the general ban on pluginfile links.
+            $url = isset($this->attachments[$href]) ? $href : $this->portable_url($href);
+            if ($url === '') {
+                // A link block can also use its protected URL as the visible label.
+                return trim($href) !== '' && trim($node->textContent) === trim($href) ? '' : $content;
+            }
+            return html_writer::link($url, $content, ['rel' => 'noreferrer']);
+        }
+        if ($tag === 'figure' && $node->getAttribute('class') === 'exaport-item-content-pdf') {
+            // A longer Page can contain several separately captioned photos.
+            if (self::single_photo($content)) {
+                $attributes['nobr'] = 'true';
+            }
+            $tag = 'div';
+        } else if ($tag === 'td' || $tag === 'th') {
+            foreach (['colspan', 'rowspan'] as $name) {
+                $span = (int)$node->getAttribute($name);
+                if ($span > 1 && $span <= 20) {
+                    $attributes[$name] = $span;
+                }
+            }
+        } else if (isset(self::HEADINGS[$tag])) {
+            [$offset, $colour] = self::HEADINGS[$tag];
+            $size = $this->fontsize + $offset;
+            $attributes['style'] = "font-size: {$size}pt; font-weight: bold; color: {$colour}";
+        }
+        return in_array($tag, self::TEXT_TAGS, true) ? html_writer::tag($tag, $content, $attributes) : $content;
+    }
+
+    /**
+     * Keep ordinary hyperlinks. File delivery and share URLs can contain transferable access tokens.
+     *
+     * @param string $url URL from Collection content.
+     * @return string URL safe to put into the portable document, or an empty string.
+     */
+    private function portable_url(string $url): string {
+        $parts = parse_url($url);
+        if (!filter_var($url, FILTER_VALIDATE_URL) || !in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)
+                || isset($parts['user']) || isset($parts['pass'])) {
+            return '';
+        }
+        $path = rawurldecode($parts['path'] ?? '');
+        $query = rawurldecode($parts['query'] ?? '');
+        if (preg_match('/(?:^|[&;])(?:access|token|wstoken|sesskey)(?:=|\[|&|$)/i', $query)
+                || preg_match('~/(?:pluginfile|draftfile|tokenpluginfile)\.php(?:/|$)~i', $path)) {
+            return '';
+        }
+        return $url;
+    }
+
+    /**
+     * Copy only permitted raster image bytes into the printable document.
+     *
+     * @param DOMElement $node Source image element.
+     * @param float $width Available width in the PDF, in millimetres.
+     * @return string Image with size bounds or its alternative text when unavailable.
+     */
+    private function prepare_image(DOMElement $node, float $width): string {
+        global $CFG;
+        $url = $node->getAttribute('src');
+        $alt = $node->getAttribute('alt');
+        // TODO: Remote images stay in the Collection but both print outputs use their alt text. Fetching
+        // author-supplied URLs from Moodle would need protected HTTP requests and strict resource limits.
+        if (preg_match('~^(?:https?:)?//~i', $url) && !str_starts_with($url, $CFG->wwwroot . '/')) {
+            $this->externalimages = true;
+            return s($alt);
+        }
+        $file = $this->images[$url] ?? block_exaport_get_pdf_image_file($url, $this->access);
+        if (!$file || $file->is_external_file() || $file->get_filesize() > 25 * 1024 * 1024) {
+            return s($alt);
+        }
+
+        $info = $file->get_imageinfo();
+        // Bound decoding work and exclude SVG or any format with a nested resource loader.
+        if (!$info || $info['width'] * $info['height'] > 30_000_000
+                || !in_array($info['mimetype'], ['image/gif', 'image/jpeg', 'image/png', 'image/webp'], true)) {
+            return s($alt);
+        }
+        try {
+            $bytes = $file->resize_image(1400, 1400);
+        } catch (\ValueError $e) {
+            // GD can round one side of an extremely narrow image to zero when resizing.
+            return s($alt);
+        }
+        if ($bytes === false || !($image = getimagesizefromstring($bytes))) {
+            return s($alt);
+        }
+
+        // One scale in millimetres per pixel keeps the proportions identical in both renderers.
+        $height = $this->pdf->getPageHeight() * self::MAX_IMAGE_HEIGHT_FRACTION;
+        $scale = min($this->pdf->getHTMLUnitToUnits('1px'), $width / $image[0], $height / $image[1]);
+        return html_writer::empty_tag('img', [
+            'src' => 'data:' . $image['mime'] . ';base64,' . base64_encode($bytes),
+            'alt' => $alt,
+            'style' => 'width: ' . self::mm($image[0] * $scale) . '; height: ' . self::mm($image[1] * $scale),
+        ]);
+    }
+}

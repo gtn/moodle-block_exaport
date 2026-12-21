@@ -182,3 +182,94 @@
 #exaport .resume_attachments li {
     list-style: none;
 }
+
+.exaport-collection-pdf-scroll {
+    overflow-x: auto;
+    container-type: inline-size;
+}
+
+.exaport-collection-pdf-paper {
+    box-sizing: border-box;
+    width: var(--exaport-pdf-paper-width);
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+    background: white;
+    color: #111;
+}
+
+/* Fit desktop previews without reflowing the sheet or shrinking mobile text too far. */
+@supports (zoom: calc(1px / 1px)) {
+    .exaport-collection-pdf-paper {
+        zoom: clamp(0.65, calc(100cqw / var(--exaport-pdf-paper-width)), 1);
+    }
+}
+
+.exaport-collection-pdf-paper :is(h1, h2, h3, h4, h5, h6) {
+    font-family: inherit;
+    line-height: inherit;
+    margin: 1em 0 .65em;
+}
+
+.exaport-collection-pdf-paper .exaport-collection-heading {
+    padding: var(--exaport-pdf-inset) calc(2 * var(--exaport-pdf-inset));
+    background: #f7f9fb;
+    color: #475569;
+}
+
+.exaport-collection-pdf-paper .exaport-collection-heading h1 {
+    margin: 0 0 .3em;
+}
+
+.exaport-collection-pdf-paper .exaport-collection-heading p {
+    margin: .25em 0 0;
+}
+
+/* Preserve the printed column sizes even on a narrow screen. */
+.exaport-collection-pdf-content {
+    display: flex;
+    padding-inline: var(--exaport-pdf-inset);
+}
+
+.exaport-collection-pdf-column {
+    display: flex;
+    flex-direction: column;
+    gap: var(--exaport-pdf-inset);
+    min-width: 0;
+    padding: var(--exaport-pdf-inset);
+}
+
+.exaport-collection-pdf-column + .exaport-collection-pdf-column {
+    border-inline-start: var(--exaport-divider);
+}
+
+.exaport-collection-pdf-column > h2 {
+    margin: 0;
+    border-inline-start: .8mm solid #0f6cbf;
+    padding-inline-start: var(--exaport-pdf-padding);
+}
+
+.exaport-collection-pdf-card {
+    border: 1px solid #dee2e6;
+    border-radius: .5em;
+    padding: var(--exaport-pdf-padding);
+    overflow: auto;
+}
+
+.exaport-collection-pdf-card :is(h2, h3):first-child {
+    margin-top: 0;
+}
+
+.exaport-collection-pdf-paper p {
+    margin: 0 0 .5em;
+}
+
+.exaport-collection-pdf-content :is(h3, p):last-child {
+    margin-bottom: 0;
+}
+
+.exaport-collection-pdf-paper img {
+    max-width: 100%;
+    /* A narrow card can shrink the inline print width. Preserve the image proportions. */
+    height: auto !important;
+    border-radius: 1.3mm;
+}

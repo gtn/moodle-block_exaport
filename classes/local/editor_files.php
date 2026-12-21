@@ -52,7 +52,7 @@ final class editor_files {
         $body = self::body(clean_text($html, FORMAT_HTML));
         $files = [];
         $attributes = ['img' => 'src'];
-        if ($filearea === 'view_content' || $filearea === 'item_content_text') {
+        if ($filearea !== 'view') {
             // Older text blocks also support file links and embedded media.
             $attributes += ['a' => 'href', 'audio' => 'src', 'video' => 'src', 'source' => 'src', 'track' => 'src'];
         }
@@ -102,7 +102,7 @@ final class editor_files {
 
     /** Rewrite only local file references. Never append a sharing grant to an external URL or arbitrary attribute. */
     public static function rewrite(string $html, \context_user $context, string $filearea,
-            string $access, int $viewid = 0): string {
+            string $access, int $viewid = 0, ?collection_pdf $pdf = null): string {
         [$body, $files] = self::references($html, $filearea);
         foreach ($files as $path => $elements) {
             foreach ($elements as [$element, $attribute]) {
@@ -119,6 +119,7 @@ final class editor_files {
                     if (($params['forcedownload'] ?? '') === '1') {
                         $url->param('forcedownload', 1);
                     }
+                    $pdf?->register_editor_link($url->out(false));
                 }
                 $element->setAttribute($attribute, $url->out(false));
             }
