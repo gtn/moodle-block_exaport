@@ -29,21 +29,6 @@ define(['jquery',
     return blockType ? $E.translate('configureblock_' + blockType) : '';
   }
 
-  // Server-side sanitization (PARAM_TEXT) already strips markup from plain-text item fields
-  // such as name/category/comments, but this HTML-escapes them again here as defense-in-depth
-  // before they are concatenated into an HTML string and inserted via $item.html().
-  function escapeHtml(text) {
-    if (text === undefined || text === null) {
-      return text;
-    }
-    return String(text)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
-  }
-
   var exaportViewEditCreate = function () {
 
     var viewEdit = {
@@ -53,10 +38,6 @@ define(['jquery',
         var blocks = $('form :input[name=blocks]').val();
         if (blocks) {
           blocks = JSON.parse(blocks);
-        }
-        var myresume = $('form :input[name=myresume]').val();
-        if (myresume) {
-          myresume = JSON.parse(myresume);
         }
         if (!blocks) {
           // Start with headline.
@@ -244,7 +225,6 @@ define(['jquery',
       data.block_title = strip_tags($('#block_title').val());
       data.text = getEditorContent('id_block_text');
       item.data('portfolio', data);
-      generateItem('update', $(item));
     },
 
     item: function (id, item) {
@@ -265,69 +245,32 @@ define(['jquery',
     },
 
     cv_information: function (id, item) {
-      var i = 0;
-      var resume_withfiles = $('#blockform [name="add_withfiles"]').is(':checked') ? 1 : 0;
-      var category_grouping = $('#blockform [name="category_grouping"]').is(':checked') ? 1 : 0;
-
-      if (category_grouping) {
-        var groupedValues = {};
-        $('#blockform input.add-cvitem-checkbox').each(function () {
-          if (!$(this).is(':checked')) {
-            return;
-          }
-          var itemid = $(this).val();
-          var cvtype = $(this).data('cvtype');
-          if (['goalspersonal', 'goalsacademic', 'goalscareers'].indexOf(cvtype) > -1) {
-            itemid = cvtype;
-            cvtype = 'goals';
-          }
-          if (['skillspersonal', 'skillsacademic', 'skillscareers'].indexOf(cvtype) > -1) {
-            itemid = cvtype;
-            cvtype = 'skills';
-          }
-          if (!groupedValues[cvtype]) {
-            groupedValues[cvtype] = [];
-          }
-          groupedValues[cvtype].push(itemid);
-        });
-        Object.keys(groupedValues).map(function (groupType) {
-          i++;
-          if (i > 1) {
-            var clone = $('<li class="item"></li>');
-            $(item).after(clone);
-            item = clone;
-          }
-          var data = {};
-          data.type = 'cv_group';
-          data.resume_itemtype = groupType;
-          data.itemid = null;
-          data.text = groupedValues[groupType].join(',');
-          data.resume_withfiles = resume_withfiles;
-          item.data('portfolio', data);
-          generateItem('update', $(item));
-        });
-      } else {
-        $('#blockform input.add-cvitem-checkbox:checked').each(function () {
-          i++;
-          if (i > 1) {
-            var clone = $('<li class="item"></li>');
-            $(item).after(clone);
-            item = clone;
-          }
-          var data = {};
-          data.type = 'cv_information';
-          data.itemid = $(this).val();
-          data.resume_withfiles = resume_withfiles;
-          data.resume_itemtype = $(this).attr('data-cvtype');
-          var goalsSkills = ['goalspersonal', 'goalsacademic', 'goalscareers',
-            'skillspersonal', 'skillsacademic', 'skillscareers'];
-          if (goalsSkills.indexOf(data.resume_itemtype) > -1) {
-            data.itemid = null;
-          }
-          item.data('portfolio', data);
-          generateItem('update', $(item));
-        });
-      }
+      var withFiles = $('#blockform [name="add_withfiles"]').is(':checked') ? 1 : 0;
+      var grouping = $('#blockform [name="category_grouping"]').is(':checked');
+      var selected = [];
+      var groups = {};
+      $('#blockform input.add-cvitem-checkbox:checked').each(function () {
+        var type = $(this).data('cvtype');
+        var section = type.match(/^(goals|skills)/);
+        if (grouping) {
+          var key = section ? section[1] : type;
+          groups[key] = groups[key] || [];
+          groups[key].push(section ? type : $(this).val());
+        } else {
+          selected.push({type: 'cv_information', resume_itemtype: type, itemid: section ? null : $(this).val()});
+        }
+      });
+      Object.keys(groups).forEach(function (key) {
+        selected.push({type: 'cv_group', resume_itemtype: key, text: groups[key].join(',')});
+      });
+      selected.forEach(function (block, index) {
+        if (index) {
+          item = $('<li class="item"></li>').insertAfter(item);
+        }
+        block.resume_withfiles = withFiles;
+        item.data('portfolio', block);
+        generateItem('update', item);
+      });
     },
 
     media: function (id, item) {
@@ -367,7 +310,7 @@ define(['jquery',
     if (typeof tinymce !== 'undefined') {
       tinymce.triggerSave();
     }
-    if (typeof tinyMCE !== 'undefined' && tinyMCE !== tinymce) {
+    if (typeof tinyMCE !== 'undefined' && tinyMCE !== window.tinymce) {
       tinyMCE.triggerSave();
     }
     if (typeof M !== 'undefined' && M.editor_atto && M.editor_atto.editors) {
@@ -448,67 +391,24 @@ define(['jquery',
 
     $item.addClass('item');
     $item.css('position', 'relative');
-    /*
-    Bug, wenn auf relativ setzen
-    if ($.browser.msie) {
-        $item.css('height', '1%');
-    }.
-    */
     var $E = window.block_exaport;
     if (data.type == 'item' && data.itemid && data.item) {
       var item_data = data.item;
-      var ilink = item_data.link;
-      if (ilink != "") {
-        ilink = $E.translate('link') + ': ' + ilink + '<br />';
+      var $info = $('<div class="item_info"></div>').appendTo($item.empty());
+      // Keep plain-text metadata separate from the server-rendered, sanitized Page content.
+      $('<div class="header"></div>').text(item_data.name || $E.translate('viewitem')).appendTo($info);
+      if (item_data.category) {
+        $('<div class="small text-muted"></div>').text($E.translate('category') + ': ' +
+          strip_tags(item_data.category)).appendTo($info);
       }
-
-      var itemPictures = '';
-      if (item_data.filescount > 1) {
-        var imgWidth = 40;
-        if (item_data.filescount > 3) {
-          imgWidth = 35;
-        }
-        if (item_data.filescount > 5) {
-          imgWidth = 30;
-        }
-        itemPictures += '<div class="pictureset" style="float:right; position: relative; text-align: right; max-width: 150px;">';
-        for (var imi = 0; imi < item_data.filescount; imi++) {
-          if (imi && imi % 5 === 0) {
-            itemPictures += '<br />';
-          }
-          // itemPictures += '<div class="picture" style="float:right; position: relative; height: '+imgWidth+'px; width: '+imgWidth+'px;">';
-          itemPictures += '<div class="picture" style="float:right; height: ' + imgWidth + 'px; width: ' + imgWidth + 'px;">';
-          itemPictures += '<img style="max-width: 100%; max-height: 100%;" src="' + M.cfg['wwwroot'] + '/blocks/exaport/item_thumb.php?item_id=' + item_data.id + '&imindex=' + imi + '">';
-          itemPictures += '</div>';
-        }
-        itemPictures += '</div>';
-      } else {
-        itemPictures += '<div class="picture" style="float:right; position: relative; height: 100px; width: 100px;">';
-        itemPictures += '<img style="max-width: 100%; max-height: 100%;" src="' + M.cfg['wwwroot'] + '/blocks/exaport/item_thumb.php?item_id=' + item_data.id + '">';
-        itemPictures += '</div>';
+      if (item_data.link) {
+        $('<div></div>').text($E.translate('link') + ': ' + item_data.link).appendTo($info);
       }
-
-      var tempString = '';
-      tempString += '<div id="id_holder" style="display:none;"></div> ';
-      tempString += '<div class="item_info" style="overflow: hidden;">';
-      tempString += '<div class="header">' + $E.translate('viewitem') + ': ' + escapeHtml(item_data.name) + '</div>';
-      tempString += itemPictures;
-      tempString += '<div class="body">' + $E.translate('type') + ': ' + $E.translate(item_data.type) + '<br />';
-      tempString += $E.translate('category') + ': ' + escapeHtml(item_data.category) + '<br />' + ilink;
-      tempString += $E.translate('comments') + ': ' + escapeHtml(item_data.comments) + '<div class="exaport-item-intro"></div>';
-      tempString += '<span class="exaport-item-compbadge"></span>';
-      tempString += '<div class="exaport-item-content"></div>';
-      tempString += '</div></div>';
-      $item.html(tempString);
-      if (!item_data.competences) {
-        // Insert the already-sanitized rich HTML separately from the generated wrapper.
-        $item.find('.exaport-item-intro').html(item_data.intro || '');
-      }
-      $item.find('.exaport-item-compbadge').html(item_data.compbadge || '');
-      $item.find('.exaport-item-content').html(item_data.contenthtml || '');
+      $('<div class="exaport-item-intro"></div>').html(item_data.competences ? '' : item_data.intro || '').appendTo($info);
+      $('<span class="exaport-item-compbadge"></span>').html(item_data.compbadge || '').appendTo($info);
+      $('<div class="exaport-item-content"></div>').html(item_data.contenthtml || '').appendTo($info);
     } else if (data.type == 'personal_information') {
-      var tempString = '<div id="id_holder" style="display:none;"></div>';
-      tempString += '<div class="personal_info" style="overflow: hidden;">';
+      var tempString = '<div class="personal_info" style="overflow: hidden;">';
       tempString += '<div class="header">' + $E.translate('personalinformation') + ': </div>';
       tempString += '<div class="picture" style="float:right; position: relative;"></div>';
       tempString += '<div class="name"></div>';
@@ -516,486 +416,47 @@ define(['jquery',
       tempString += '<div class="body"></div>';
       tempString += '</div>';
       $item.html(tempString);
-      $item.find('div.header').append(data.block_title);
+      $item.find('div.header').append(document.createTextNode(strip_tags(data.block_title || '')));
       if (data.picture != '' && data.picture != null) {
-        $item.find('div.picture').append('<img src="' + data.picture + '">');
+        $('<img alt="">').attr('src', data.picture).appendTo($item.find('div.picture'));
       }
-      $item.find('div.name').append(data.firstname);
-      $item.find('div.name').append(' ');
-      $item.find('div.name').append(data.lastname);
-      $item.find('div.email').append(data.email);
+      $item.find('div.name').text([data.firstname, data.lastname].filter(Boolean).join(' '));
+      $item.find('div.email').text(data.email || '');
       $item.find('div.body').append(data.print_text);
     } else if (data.type == 'headline') {
-      var tempString = '<div id="id_holder" style="display:none;"></div>';
-      tempString += '<div class="header">' + $E.translate('view_specialitem_headline') + '<div class="body"></div></div>';
-      $item.html(tempString);
-      $item.find('div.body').append(data.print_text);
+      $item.html('<div class="header view-header"></div>');
+      $item.find('.header').html(data.print_text || $E.translate('view_specialitem_headline'));
     } else if (data.type == 'media') {
-      var tempString = '<div id="id_holder" style="display:none;"></div>';
-      tempString += '<div class="header"></div><div class="body"></div>';
+      var tempString = '<div class="header"></div><div class="body"></div>';
       $item.html(tempString);
-      $item.find('div.header').append($E.translate('view_specialitem_media') + ($.trim(data.block_title).length ? ': ' + data.block_title : ''));
-      $item.find('div.body').append(data.contentmedia);
+      var mediaTitle = strip_tags(data.block_title || '');
+      $item.find('div.header').text($E.translate('view_specialitem_media') + (mediaTitle ? ': ' + mediaTitle : ''));
+      $item.find('div.body').html(data.print_media || '');
     } else if (data.type == 'badge') {
       if (typeof data.badge == 'undefined') {
         $item.html('loading');
       } else {
         var badge = data.badge;
-        var tempString = '<div id="id_holder" style="display:none;"></div>';
-        tempString += '<div class="item_info" style="overflow: hidden;">';
-        tempString += '<div class="header">' + $E.translate('view_specialitem_badge') + ': ' + badge.name + '</div>';
-        tempString += '<div class="picture" style="float:right; position: relative; height: 100px; width: 100px;">';
-        tempString += '<img style="max-width: 100%; max-height: 100%;" src="' + badge.imageUrl + '">';
-        tempString += '</div>';
-        tempString += '<div class="body">' + badge.description + '</div>';
-        /* +
-        '</div>' +
-        '<div class="body">'+$E.translate('type')+': '+$E.translate(item_data.type)+'<br />' +
-        $E.translate('category')+': '+item_data.category+'<br />' + ilink +
-        $E.translate('comments')+': '+item_data.comments+'<br />' + item_data.intro +
-        '</div>
-        */
-        $item.html(tempString);
+        var $badge = $('<div class="item_info"></div>').appendTo($item.empty());
+        $('<div class="header"></div>').text($E.translate('view_specialitem_badge') + ': ' + badge.name).appendTo($badge);
+        var $picture = $('<div class="picture float-end"></div>').appendTo($badge);
+        $('<img alt="" width="100" height="100">').attr('src', badge.imageUrl).appendTo($picture);
+        $('<div class="body"></div>').html(badge.description).appendTo($badge);
       }
-    } else if (data.type == 'cv_group') {
-
-      var addAttachmentsToGroup = function (attachments) {
-        var attachmentsContent = '';
-        if (attachments && attachments.length) {
-          attachmentsContent += '<ul class="resume_attachments ' + data.resume_itemtype + '_attachments">';
-          $.each(attachments, function (k, file) {
-            attachmentsContent += '<li><a href="' + file.fileurl + '" target="_blank">' + file.filename + '</a></li>';
-          });
-          attachmentsContent += '</ul>';
-        }
-        return attachmentsContent;
-      };
-      // data = {};
-      // data.type = 'cv_group';
-      // data.resume_itemtype = groupType;
-      // data.itemid = null;
-      // data.text = groupedValues[groupType].join(',');
-      // data.resume_withfiles = resume_withfiles;
-      var body_content = '';
-      var attachments = [];
-      switch (data.resume_itemtype) {
-        case 'cover':
-          addToHeader = '';
-          if (resumeItems && resumeItems.cover) {
-            body_content = resumeItems.cover;
-          }
-          break;
-        case 'edu':
-          addToHeader = $E.translate('cofigureblock_cvinfo_education_history');
-          if (data.text && resumeItems) {
-            var itemIds = data.text.split(',');
-            itemIds.forEach(function (itemid, index) {
-              if (resumeItems.educations[itemid]) {
-                item_data = resumeItems.educations[itemid];
-                var description = '';
-                description += '<span class="edu_institution">' + item_data.institution + ':</span> ';
-                description += '<span class="edu_qualname">' + item_data.qualname + '</span>';
-                if (item_data.startdate != '' || item_data.enddate != '') {
-                  description += ' (';
-                  if (item_data.startdate != '') {
-                    description += '<span class="edu_startdate">' + item_data.startdate + '</span>';
-                  }
-                  if (item_data.enddate != '') {
-                    description += '<span class="edu_enddate"> - ' + item_data.enddate + '</span>';
-                  }
-                  description += ')';
-                }
-                if (item_data.qualdescription != '') {
-                  description += '<span class="edu_qualdescription">' + item_data.qualdescription + '</span>';
-                }
-                body_content += description;
-                if (index < itemIds.length - 1) {
-                  body_content += '<br>';
-                }
-                attachments = item_data.attachments;
-                if (data.resume_withfiles == "1" && attachments && attachments.length) {
-                  body_content += '<ul class="resume_attachments ' + data.resume_itemtype + '_attachments">';
-                  $.each(attachments, function (k, file) {
-                    body_content += '<li><a href="' + file.fileurl + '" target="_blank">' + file.filename + '</a></li>';
-                  });
-                  body_content += '</ul>';
-                }
-              }
-            })
-          }
-          break;
-        case 'employ':
-          addToHeader = $E.translate('cofigureblock_cvinfo_employment_history');
-          if (data.text && resumeItems) {
-            var itemIds = data.text.split(',');
-            itemIds.forEach(function (itemid, index) {
-              if (resumeItems.educations[itemid]) {
-                item_data = resumeItems.employments[itemid];
-                var description = '';
-                description += '<span class="employ_jobtitle">' + item_data.jobtitle + ':</span> ';
-                description += '<span class="employ_employer">' + item_data.employer + '</span>';
-                if (item_data.startdate != '' || item_data.enddate != '') {
-                  description += ' (';
-                  if (item_data.startdate != '') {
-                    description += '<span class="employ_startdate">' + item_data.startdate + '</span>';
-                  }
-                  if (item_data.enddate != '') {
-                    description += '<span class="employ_enddate"> - ' + item_data.enddate + '</span>';
-                  }
-                  description += ')';
-                }
-                if (item_data.positiondescription != '') {
-                  description += '<span class="employ_positiondescription">' + item_data.positiondescription + '</span>';
-                }
-                body_content += description;
-                if (index < itemIds.length - 1) {
-                  body_content += '<br>';
-                }
-                attachments = item_data.attachments;
-                if (data.resume_withfiles == "1" && attachments && attachments.length) {
-                  body_content += '<ul class="resume_attachments ' + data.resume_itemtype + '_attachments">';
-                  $.each(attachments, function (k, file) {
-                    body_content += '<li><a href="' + file.fileurl + '" target="_blank">' + file.filename + '</a></li>';
-                  });
-                  body_content += '</ul>';
-                }
-              }
-            });
-          }
-          break;
-        case 'certif':
-          addToHeader = $E.translate('cofigureblock_cvinfo_certif');
-          if (data.text && resumeItems) {
-            var itemIds = data.text.split(',');
-            itemIds.forEach(function (itemid, index) {
-              if (resumeItems.certifications[itemid]) {
-                item_data = resumeItems.certifications[itemid];
-                var description = '';
-                description += '<span class="certif_title">' + item_data.title + '</span> ';
-                if (item_data.date != '') {
-                  description += '<span class="certif_date">(' + item_data.date + ')</span>';
-                }
-                if (item_data.description != '') {
-                  description += '<span class="certif_description">' + item_data.description + '</span>';
-                }
-                body_content += description;
-                if (index < itemIds.length - 1) {
-                  body_content += '<br>';
-                }
-                attachments = item_data.attachments;
-                if (data.resume_withfiles == "1" && attachments && attachments.length) {
-                  body_content += '<ul class="resume_attachments ' + data.resume_itemtype + '_attachments">';
-                  $.each(attachments, function (k, file) {
-                    body_content += '<li><a href="' + file.fileurl + '" target="_blank">' + file.filename + '</a></li>';
-                  });
-                  body_content += '</ul>';
-                }
-              }
-            });
-          }
-          break;
-        case 'public':
-          addToHeader = $E.translate('cofigureblock_cvinfo_public');
-          if (data.text && resumeItems) {
-            var itemIds = data.text.split(',');
-            itemIds.forEach(function (itemid, index) {
-              if (resumeItems.publications[itemid]) {
-                item_data = resumeItems.publications[itemid];
-                var description = '';
-                description += '<span class="public_title">' + item_data.title;
-                if (item_data.contribution != '') {
-                  description += ' (' + item_data.contribution + ')';
-                }
-                description += '</span> ';
-                if (item_data.date != '') {
-                  description += '<span class="public_date">(' + item_data.date + ')</span>';
-                }
-                if (item_data.contributiondetails != '' || item_data.url != '') {
-                  description += '<span class="public_description">';
-                  if (item_data.contributiondetails != '') {
-                    description += item_data.contributiondetails;
-                  }
-                  if (item_data.url != '') {
-                    description += '<br /><a href="' + item_data.url + '" class="public_url" target="_blank">' + item_data.url + '</a>';
-                  }
-                  description += '</span>';
-                }
-                body_content += description;
-                if (index < itemIds.length - 1) {
-                  body_content += '<br>';
-                }
-                attachments = item_data.attachments;
-                if (data.resume_withfiles == "1" && attachments && attachments.length) {
-                  body_content += '<ul class="resume_attachments ' + data.resume_itemtype + '_attachments">';
-                  $.each(attachments, function (k, file) {
-                    body_content += '<li><a href="' + file.fileurl + '" target="_blank">' + file.filename + '</a></li>';
-                  });
-                  body_content += '</ul>';
-                }
-              }
-            });
-          }
-          break;
-        case 'mbrship':
-          addToHeader = $E.translate('cofigureblock_cvinfo_mbrship');
-          if (data.text && resumeItems) {
-            var itemIds = data.text.split(',');
-            itemIds.forEach(function (itemid, index) {
-              if (resumeItems.profmembershipments[itemid]) {
-                item_data = resumeItems.profmembershipments[itemid];
-                var description = '';
-                description += '<span class="mbrship_title">' + item_data.title + '</span> ';
-                if (item_data.startdate != '' || item_data.enddate != '') {
-                  description += ' (';
-                  if (item_data.startdate != '') {
-                    description += '<span class="mbrship_startdate">' + item_data.startdate + '</span>';
-                  }
-                  if (item_data.enddate != '') {
-                    description += '<span class="mbrship_enddate"> - ' + item_data.enddate + '</span>';
-                  }
-                  description += ')';
-                }
-                if (item_data.description != '') {
-                  description += '<span class="mbrship_description">' + item_data.description + '</span>';
-                }
-                body_content += description;
-                if (index < itemIds.length - 1) {
-                  body_content += '<br>';
-                }
-                attachments = item_data.attachments;
-                if (data.resume_withfiles == "1" && attachments && attachments.length) {
-                  body_content += '<ul class="resume_attachments ' + data.resume_itemtype + '_attachments">';
-                  $.each(attachments, function (k, file) {
-                    body_content += '<li><a href="' + file.fileurl + '" target="_blank">' + file.filename + '</a></li>';
-                  });
-                  body_content += '</ul>';
-                }
-              }
-            });
-          }
-          break;
-        case 'goals':
-        case 'skills':
-          addToHeader = $E.translate('cofigureblock_cvinfo_' + data.resume_itemtype);
-          if (data.text && resumeItems) {
-            var itemIds = data.text.split(',');
-            itemIds.forEach(function (goalSkillType, index) {
-              var description = '';
-              if (resumeItems[goalSkillType]) {
-                description += '<strong>' + $E.translate('resume_' + goalSkillType) + ':</strong><br>';
-                description += '<span class="' + goalSkillType + '_text">' + resumeItems[goalSkillType] + '</span> ';
-              }
-              description = description.replace(/(<br\s*\/?>)+$/i, '');
-              attachments = resumeItems[goalSkillType + '_attachments'];
-              description += addAttachmentsToGroup(attachments);
-              body_content += description;
-              if (index < itemIds.length - 1) {
-                body_content += '<br>';
-              }
-
-            });
-          }
-          break;
-        case 'interests':
-          addToHeader = $E.translate('cofigureblock_cvinfo_interests');
-          var description = '';
-          if (resumeItems.interests != '') {
-            description += '<span class="interests">' + resumeItems.interests + '</span> ';
-          }
-          body_content = description;
-          break;
-        default:
-          break;
-      }
-
-      // only grup content is not empty:
-      if (body_content != '') {
-        var tempString = '<div id="id_holder" style="display:none;"></div>';
-        tempString += '<div class="cv_group" style="overflow: hidden;">';
-        tempString += '<div class="header">' + $E.translate('cvgroup') + ': ' + addToHeader + '</div>';
-        tempString += '<div class="body">' + body_content + '</div>';
-        tempString += '</div>';
-        $item.html(tempString);
-      }
-
-    } else if (data.type == 'cv_information') {
-      data.item = null;
-      var body_content = '';
-      // var titleContent = '';
-      // var resumeItems;
-      var addToHeader = '';
-      var attachments = [];
-      switch (data.resume_itemtype) {
-        case 'cover':
-          if (resumeItems && resumeItems.cover) {
-            body_content = resumeItems.cover;
-          }
-          break;
-        case 'edu':
-          addToHeader = $E.translate('cofigureblock_cvinfo_education_history');
-          if (data.itemid && resumeItems && resumeItems.educations[data.itemid]) {
-            item_data = resumeItems.educations[data.itemid];
-            attachments = item_data.attachments;
-            var description = '';
-            description += '<span class="edu_institution">' + item_data.institution + ':</span> ';
-            description += '<span class="edu_qualname">' + item_data.qualname + '</span>';
-            if (item_data.startdate != '' || item_data.enddate != '') {
-              description += ' (';
-              if (item_data.startdate != '') {
-                description += '<span class="edu_startdate">' + item_data.startdate + '</span>';
-              }
-              if (item_data.enddate != '') {
-                description += '<span class="edu_enddate"> - ' + item_data.enddate + '</span>';
-              }
-              description += ')';
-            }
-            if (item_data.qualdescription != '') {
-              description += '<span class="edu_qualdescription">' + item_data.qualdescription + '</span>';
-            }
-            body_content = description;
-          }
-          break;
-        case 'employ':
-          addToHeader = $E.translate('cofigureblock_cvinfo_employment_history');
-          if (data.itemid && resumeItems && resumeItems.employments[data.itemid]) {
-            item_data = resumeItems.employments[data.itemid];
-            attachments = item_data.attachments;
-            var description = '';
-            description += '<span class="employ_jobtitle">' + item_data.jobtitle + ':</span> ';
-            description += '<span class="employ_employer">' + item_data.employer + '</span>';
-            if (item_data.startdate != '' || item_data.enddate != '') {
-              description += ' (';
-              if (item_data.startdate != '') {
-                description += '<span class="employ_startdate">' + item_data.startdate + '</span>';
-              }
-              if (item_data.enddate != '') {
-                description += '<span class="employ_enddate"> - ' + item_data.enddate + '</span>';
-              }
-              description += ')';
-            }
-            if (item_data.positiondescription != '') {
-              description += '<span class="employ_positiondescription">' + item_data.positiondescription + '</span>';
-            }
-            body_content = description;
-          }
-          break;
-        case 'certif':
-          addToHeader = $E.translate('cofigureblock_cvinfo_certif');
-          if (data.itemid && resumeItems && resumeItems.certifications[data.itemid]) {
-            item_data = resumeItems.certifications[data.itemid];
-            attachments = item_data.attachments;
-            var description = '';
-            description += '<span class="certif_title">' + item_data.title + '</span> ';
-            if (item_data.date != '') {
-              description += '<span class="certif_date">(' + item_data.date + ')</span>';
-            }
-            if (item_data.description != '') {
-              description += '<span class="certif_description">' + item_data.description + '</span>';
-            }
-            body_content = description;
-          }
-          break;
-        case 'public':
-          addToHeader = $E.translate('cofigureblock_cvinfo_public');
-          if (data.itemid && resumeItems && resumeItems.publications[data.itemid]) {
-            item_data = resumeItems.publications[data.itemid];
-            attachments = item_data.attachments;
-            var description = '';
-            description += '<span class="public_title">' + item_data.title;
-            if (item_data.contribution != '') {
-              description += ' (' + item_data.contribution + ')';
-            }
-            description += '</span> ';
-            if (item_data.date != '') {
-              description += '<span class="public_date">(' + item_data.date + ')</span>';
-            }
-            if (item_data.contributiondetails != '' || item_data.url != '') {
-              description += '<span class="public_description">';
-              if (item_data.contributiondetails != '') {
-                description += item_data.contributiondetails;
-              }
-              if (item_data.url != '') {
-                description += '<br /><a href="' + item_data.url + '" class="public_url" target="_blank">' + item_data.url + '</a>';
-              }
-              description += '</span>';
-            }
-            body_content = description;
-          }
-          break;
-        case 'mbrship':
-          addToHeader = $E.translate('cofigureblock_cvinfo_mbrship');
-          if (data.itemid && resumeItems && resumeItems.profmembershipments[data.itemid]) {
-            item_data = resumeItems.profmembershipments[data.itemid];
-            attachments = item_data.attachments;
-            var description = '';
-            description += '<span class="mbrship_title">' + item_data.title + '</span> ';
-            if (item_data.startdate != '' || item_data.enddate != '') {
-              description += ' (';
-              if (item_data.startdate != '') {
-                description += '<span class="mbrship_startdate">' + item_data.startdate + '</span>';
-              }
-              if (item_data.enddate != '') {
-                description += '<span class="mbrship_enddate"> - ' + item_data.enddate + '</span>';
-              }
-              description += ')';
-            }
-            if (item_data.description != '') {
-              description += '<span class="mbrship_description">' + item_data.description + '</span>';
-            }
-            body_content = description;
-          }
-          break;
-        case 'goalspersonal':
-        case 'goalsacademic':
-        case 'goalscareers':
-        case 'skillspersonal':
-        case 'skillsacademic':
-        case 'skillscareers':
-          attachments = resumeItems[data.resume_itemtype + '_attachments'];
-          // console.log(resumeItems);
-          // console.log(data.resume_itemtype + '_attachments');
-          addToHeader = $E.translate('resume_' + data.resume_itemtype);
-          var description = '';
-          if (resumeItems['' + data.resume_itemtype]) {
-            description += '<span class="' + data.resume_itemtype + '_text">' + resumeItems['' + data.resume_itemtype] + '</span> ';
-          }
-          body_content = description;
-          break;
-        case 'interests':
-          addToHeader = $E.translate('cofigureblock_cvinfo_interests');
-          var description = '';
-          if (resumeItems.interests != '') {
-            description += '<span class="interests">' + resumeItems.interests + '</span> ';
-          }
-          body_content = description;
-          break;
-        default:
-          break;
-      }
-
-      if (data.resume_withfiles == "1" && attachments && attachments.length) {
-        body_content += '<ul class="resume_attachments ' + data.resume_itemtype + '_attachments">';
-        $.each(attachments, function (k, file) {
-          body_content += '<li><a href="' + file.fileurl + '" target="_blank">' + file.filename + '</a></li>';
-        });
-        body_content += '</ul>';
-      }
-
-      var tempString = '<div id="id_holder" style="display:none;"></div>';
-      tempString += '<div class="cv_info" style="overflow: hidden;">';
-      tempString += '<div class="header">' + $E.translate('cvinformation') + ': ' + addToHeader + '</div>';
-      tempString += '<div class="body">' + body_content + '</div>';
-      tempString += '</div>';
-      $item.html(tempString);
+    } else if (data.type === 'cv_information' || data.type === 'cv_group') {
+      // The server formats the selection once for editing, reading and printing.
+      var group = data.type === 'cv_group';
+      var $cv = $('<div>').addClass(group ? 'cv_group' : 'cv_info').appendTo($item.empty());
+      var label = $E.translate(group ? 'cvgroup' : 'cvinformation');
+      $('<div class="header"></div>').text(label + (data.cvtitle ? ': ' + data.cvtitle : '')).appendTo($cv);
+      $('<div class="body"></div>').html(data.cvhtml || '').appendTo($cv);
     } else {
       data.type = 'text';
-      var tempString = '<div id="id_holder" style="display:none;"></div>';
-      tempString += '<div class="header"></div>';
-      tempString += '<div class="body"><p class="text" ' + $E.translate('view_specialitem_text_defaulttext') + '"></p></div>';
-      $item.html(tempString);
-      $item.find('div.header').append($E.translate('view_specialitem_text') + ($.trim(data.block_title).length ? ': ' +
-        (templateContext ? escapeHtml(data.block_title) : data.block_title) : ''));
-      $item.find('div.body').append(data.print_text);
+      $item.html('<div class="header"></div><div class="body"></div>');
+      // Collection titles are stored escaped, template titles are plain text.
+      var title = templateContext ? data.block_title : strip_tags(data.block_title || '');
+      $item.find('.header').text($.trim(title) || $E.translate('view_specialitem_text'));
+      $item.find('.body').append(data.print_text);
     }
 
     // Insert default texts.
@@ -1010,30 +471,31 @@ define(['jquery',
         $(this).val($(this).attr('default-text'));
       }
     }).blur();
-    $item.find('div#id_holder').append(data.id);
+
+    $item.toggleClass('view-item', data.type !== 'headline');
+    var $header = $item.find('div.header').first();
+    $header.append('<i class="fa-solid fa-grip-vertical text-muted" aria-hidden="true"></i>');
 
     if (type == 'new') {
       // No edit button for items, badges and resume items.
       var typesWithoutEditButton = ['item', 'badge', 'cv_information', 'cv_group'];
-      // if ((data.type != 'item') && (data.type != 'badge')) {
-      if (!(typesWithoutEditButton.indexOf(data.type) > -1)) {
-        $('<a class="edit" title="Edit"><i class="fa-solid fa-pen-to-square" /><span>Edit</span></a>').prependTo($item).click(editItemClick); // for fontawesome icons
-        // $('<a class="edit" title="Edit"><span>Edit</span></a>').prependTo($item).click(editItemClick);
+      if (typesWithoutEditButton.indexOf(data.type) === -1) {
+        $('<button type="button" class="btn btn-link edit"><i class="fa-solid fa-pen-to-square"></i></button>')
+          .attr('title', $E.translate('edit')).appendTo($item).click(editItemClick);
       }
     } else {
       $item.append('<a class="unsaved" title="This block was not saved"><span>Unsaved</span></a>');
     }
-    $('<a class="delete" title="' + $E.translate('delete') + '"><i class="fa-regular fa-trash-can" /><span>' + $E.translate('delete') + '</span></a>').prependTo($item).click(deleteItemClick); // for fontawesome icons
-    // $('<a class="delete" title="' + $E.translate('delete') + '"><span>' + $E.translate('delete') + '</span></a>').prependTo($item).click(deleteItemClick);
-    $item.find(':input').change(function () {
+    $('<button type="button" class="btn btn-link delete text-danger"><i class="fa-regular fa-trash-can"></i></button>')
+      .attr('title', $E.translate('delete')).appendTo($item).click(deleteItemClick);
+    $item.find('input:not(:button), textarea').change(function () {
       $item.data('portfolio').text = $(this).val();
     });
     updateBlockData();
     // Unshared blocks.
     if (data.unshared == 1) {
       $item.find('div.item_info').addClass('unshared_block');
-      $item_header = $item.find('div.header').html();
-      $item.find('div.header').html($item_header + '<span class="unshared_message">Unshared</span>');
+      $('<span class="unshared_message"></span>').text($E.translate('share_summary_none')).appendTo($header);
     }
 
     // update fontawesome icons
@@ -1049,7 +511,7 @@ define(['jquery',
     updateBlockData();
   }
 
-  function saveBlockData(submitter) {
+  function saveBlockData(submitter, textEditor) {
     // Ensure the hidden blocks input reflects the current DOM state.
     updateBlockData();
 
@@ -1060,17 +522,25 @@ define(['jquery',
       data.push({name: 'clicked_button', value: submitter.name});
     }
     showPreloadinator($('#view-preview'), '', true);
-    $.ajax({
+    return $.ajax({
       url: document.location.href,
       type: 'POST',
       data: data,
-      success: function (res) {
+      dataType: 'json',
+      error: function (xhr) {
+        hidePreloadinator($('#view-preview'), '');
+        require(['core/notification'], function(Notification) { Notification.exception(xhr); });
+      },
+      success: function (data) {
         var scrollTop = $(window).scrollTop();
-        var data = typeof res === 'string' ? JSON.parse(res) : res;
         if (data.error) {
           hidePreloadinator($('#view-preview'), '');
           require(['core/notification'], function(Notification) { Notification.alert('', data.error); });
           return;
+        }
+        if (textEditor && textEditor === blockEditCtx) {
+          textEditor.saved = true;
+          blockEditModal.hide();
         }
         $('form :input[name=blocks]').val(data.blocks);
         exaportViewEdit.resetViewContent();
@@ -1136,8 +606,19 @@ define(['jquery',
         var ctx = blockEditCtx;
         var submitter = e.originalEvent.submitter;
         var handler = formSubmitHandlers[ctx.blockType];
+        var original = ctx.item.data('portfolio');
         if (handler) {
           handler(ctx.itemId, ctx.item);
+        }
+        if (ctx.blockType === 'text' && !templateContext) {
+          // Keep the text editable on validation errors. Only the request needs the proposed changes.
+          var buttons = $(this).find(':submit').prop('disabled', true);
+          saveBlockData(submitter, ctx).always(function () {
+            buttons.prop('disabled', false);
+          });
+          ctx.item.data('portfolio', original || null);
+          updateBlockData();
+          return;
         }
         ctx.saved = true;
         blockEditModal.hide();
@@ -1155,11 +636,9 @@ define(['jquery',
 
   function editItemClick() {
     var item = $(this).parent();
-    var item_id = item.find("#id_holder").html();
-    var blockType = item.data('portfolio').type;
+    var block = item.data('portfolio');
     showPreloadinator(item, '', false);
-
-    loadBlockEditFragment(blockType, item_id, item);
+    loadBlockEditFragment(block.type, block.id || 0, item);
   }
 
   // Main function -> will be started on page load.
@@ -1262,7 +741,7 @@ define(['jquery',
     }
     element.append(preloadinatorTemplate);
     // hide element on very long requests
-    setTimeout('$(\'#' + id + '\').remove();', 15000); // 15 seconds
+    setTimeout(function () { $('#' + id).remove(); }, 15000);
 
   } // End showPreloadinator
 

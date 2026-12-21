@@ -11,7 +11,7 @@ define(['jquery', 'block_exaport/views', 'core_filters/events', 'block_exaport/c
             window.block_exaport_update_fontawesome_icons = function() {};
             $('#qunit-fixture').html(
                 '<form id="view_edit_form"><input name="blocks" type="hidden">' +
-                '<input name="myresume" type="hidden" value=""></form>' +
+                '</form>' +
                 '<ul class="portfolioDesignBlocks"></ul>'
             );
         },
@@ -42,7 +42,7 @@ define(['jquery', 'block_exaport/views', 'core_filters/events', 'block_exaport/c
                     id: 42,
                     name: 'Artifact <title>',
                     type: 'note',
-                    category: 'Category',
+                    category: 'School &amp; practice',
                     comments: 2,
                     filescount: 0,
                     link: '',
@@ -71,10 +71,13 @@ define(['jquery', 'block_exaport/views', 'core_filters/events', 'block_exaport/c
                     assert.strictEqual(block.find('.eportfolio-comment-count').text(), '1', 'the card count is retained');
                 }
                 assert.strictEqual(block.find('script').length, 0, 'rendering does not reload the tooltip library');
-                assert.ok(block.find('.picture img').attr('src').endsWith('/item_thumb.php?item_id=42'),
-                    'the existing thumbnail endpoint remains in use');
-                assert.strictEqual(block.find('.header').text(), 'viewitem: Artifact <title>',
-                    'metadata remains text');
+                assert.strictEqual(block.find('img[src*="item_thumb.php"]').length, 0,
+                    'the Page does not repeat the structured content thumbnail');
+                assert.strictEqual(block.find('.header').text(), 'Artifact <title>', 'the title remains plain text');
+                assert.strictEqual(block.find('.item_info > .small').text(), 'category: School & practice');
+                assert.strictEqual(block.find('.header .fa-grip-vertical').length, 1, 'the title is a drag handle');
+                assert.strictEqual(block.find('button.delete').length, 1);
+                assert.strictEqual(block.find('button.edit').length, 0, 'Pages are edited separately');
 
                 var saved = JSON.parse($('input[name=blocks]').val());
                 assert.strictEqual(saved[0].item.contenthtml, contenthtml, 'serialization retains content');
@@ -85,6 +88,39 @@ define(['jquery', 'block_exaport/views', 'core_filters/events', 'block_exaport/c
                 assert.strictEqual($('.exaport-item-content').html(), contenthtml);
             });
         });
+    });
+
+    QUnit.test('individual and grouped CV cards use only the selected HTML and keep the stored IDs', function(assert) {
+        var input = $('input[name=blocks]').val(JSON.stringify([
+            {type: 'cv_information', resume_itemtype: 'edu', itemid: 17, cvtitle: 'Education', cvhtml: '<b>School</b>'},
+            {type: 'cv_group', resume_itemtype: 'employ', text: '8,3', cvtitle: 'Employment', cvhtml: 'B<br>A'}
+        ]));
+        Views.initialise(1);
+        var cards = $('.portfolioDesignBlocks > li');
+        assert.strictEqual(cards.first().find('.body b').text(), 'School');
+        assert.strictEqual(cards.last().find('.body').html(), 'B<br>A');
+        assert.strictEqual(cards.find('.header').length, 2);
+        var saved = JSON.parse(input.val());
+        assert.strictEqual(saved[0].itemid, 17);
+        assert.strictEqual(saved[1].text, '8,3');
+    });
+
+    QUnit.test('headings and text keep their edit actions and block order', function(assert) {
+        var input = $('input[name=blocks]').val(JSON.stringify([
+            {id: 4, type: 'headline', print_text: 'Research &amp; practice'},
+            {id: 8, type: 'text', block_title: 'Notes &lt;draft&gt;', print_text: '<ul><li>Observation</li></ul>'}
+        ]));
+        Views.initialise(1);
+        var blocks = $('.portfolioDesignBlocks > li');
+        assert.strictEqual(blocks.first().find('.view-header').text(), 'Research & practice');
+        assert.strictEqual(blocks.last().find('.header').text(), 'Notes <draft>');
+        assert.strictEqual(blocks.children('button.edit[type=button]').length, 2);
+        assert.strictEqual(JSON.parse(input.val()).length, 2, 'a list in the text is not an extra block');
+        blocks.first().children('button.delete').trigger('click');
+        var saved = JSON.parse(input.val());
+        assert.strictEqual(saved.length, 1);
+        assert.strictEqual(saved[0].id, 8);
+        assert.strictEqual(saved[0].positiony, 1);
     });
 
     QUnit.test('an artifact without structured content preserves its description', function(assert) {

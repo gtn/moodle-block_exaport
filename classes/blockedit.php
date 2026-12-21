@@ -321,7 +321,7 @@ class blockedit {
         $content .= '</th></tr>';
         $content .= '<tr><td>';
         $content .= '<input type="text" name="block_title" value="' .
-            s(isset($blockdata->block_title) && $blockdata->block_title ? $blockdata->block_title : "") .
+            s(htmlspecialchars_decode($blockdata->block_title ?? '', ENT_QUOTES)) .
             '" id="block_title">';
         $content .= '</td></tr>';
         $content .= '<tr><th>';
@@ -529,7 +529,8 @@ class blockedit {
                 if ($position) {
                     $position .= ' ' . get_string('in', 'block_exaport') . ' ';
                 }
-                $content .= $position . $edu->institution . ($edu->startdate || $edu->enddate ? ' (' . $edu->startdate . ($edu->enddate ? ' - ' . $edu->enddate : '') . ')' : '');
+                $dates = array_filter([$edu->startdate, $edu->enddate]);
+                $content .= s($position . $edu->institution . ($dates ? ' (' . implode(' - ', $dates) . ')' : ''));
                 $content .= '</label>';
                 $content .= '</div>';
             }
@@ -546,7 +547,8 @@ class blockedit {
                 $content .= '<div class="add-item">';
                 $content .= '<label>';
                 $content .= '<input class="add-cvitem-checkbox" data-cvtype="employ" type="checkbox" name="add_employ_items[]" value="' . $employ->id . '" /> ';
-                $content .= $employ->jobtitle . ':' . $employ->employer . ($employ->startdate || $employ->enddate ? ' (' . $employ->startdate . ($employ->enddate ? ' - ' . $employ->enddate : '') . ')' : '');
+                $dates = array_filter([$employ->startdate, $employ->enddate]);
+                $content .= s($employ->jobtitle . ':' . $employ->employer . ($dates ? ' (' . implode(' - ', $dates) . ')' : ''));
                 $content .= '</label>';
                 $content .= '</div>';
             }
@@ -563,7 +565,7 @@ class blockedit {
                 $content .= '<div class="add-item">';
                 $content .= '<label>';
                 $content .= '<input class="add-cvitem-checkbox" data-cvtype="certif" type="checkbox" name="add_certif_items[]" value="' . $certif->id . '" /> ';
-                $content .= $certif->title . ($certif->date ? ' (' . $certif->date . ')' : '');
+                $content .= s($certif->title . ($certif->date ? ' (' . $certif->date . ')' : ''));
                 $content .= '</label>';
                 $content .= '</div>';
             }
@@ -580,7 +582,7 @@ class blockedit {
                 $content .= '<div class="add-item">';
                 $content .= '<label>';
                 $content .= '<input class="add-cvitem-checkbox" data-cvtype="public" type="checkbox" name="add_public_items[]" value="' . $public->id . '" /> ';
-                $content .= $public->title . ($public->date ? ' (' . $public->date . ')' : '');
+                $content .= s($public->title . ($public->date ? ' (' . $public->date . ')' : ''));
                 $content .= '</label>';
                 $content .= '</div>';
             }
@@ -597,7 +599,8 @@ class blockedit {
                 $content .= '<div class="add-item">';
                 $content .= '<label>';
                 $content .= '<input class="add-cvitem-checkbox" data-cvtype="mbrship" type="checkbox" name="add_mbrship_items[]" value="' . $mbrship->id . '" /> ';
-                $content .= $mbrship->title . ($mbrship->startdate || $mbrship->enddate ? ' (' . $mbrship->startdate . ($mbrship->enddate ? ' - ' . $mbrship->enddate : '') . ')' : '');
+                $dates = array_filter([$mbrship->startdate, $mbrship->enddate]);
+                $content .= s($mbrship->title . ($dates ? ' (' . implode(' - ', $dates) . ')' : ''));
                 $content .= '</label>';
                 $content .= '</div>';
             }
@@ -660,7 +663,7 @@ class blockedit {
         $content .= '</th></tr>';
         $content .= '<tr><td>';
         $content .= '<input tabindex="1" type="text" name="block_title" value="' .
-            s(isset($blockdata->block_title) && $blockdata->block_title ? $blockdata->block_title : "") .
+            s(htmlspecialchars_decode($blockdata->block_title ?? '', ENT_QUOTES)) .
             '" id="block_title">';
         $content .= '<div for="block_title" class="not-empty-check">' . block_exaport_get_string('titlenotemtpy') . '</div>';
         $content .= '</td></tr>';
@@ -675,7 +678,7 @@ class blockedit {
         $content .= '<tr><td>';
         $content .= '<textarea tabindex="1" style="height: 100px; width: 100%;" name="mediacontent" id="block_media" ' .
             ' cols="10" rows="15" aria-hidden="true">' .
-            (isset($blockdata->contentmedia) ? $blockdata->contentmedia : '') .
+            s($blockdata->contentmedia ?? '') .
             '</textarea>';
         $content .= '</td></tr>';
         $content .= '<tr><th>';

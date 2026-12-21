@@ -621,6 +621,73 @@ final class view_sharing_test extends \advanced_testcase {
         $this->assertSame($bytes, $fs->get_file_by_hash($original->get_pathnamehash())->get_content());
     }
 
+    public function test_cv_groups_render_only_selected_entries_in_order_and_keep_attachments_optional(): void {
+        global $DB;
+        $this->setUser($this->owner);
+        $viewid = $this->create_view($this->owner);
+        $resumeid = $DB->insert_record('block_exaportresume', [
+            'user_id' => $this->owner->id, 'goalspersonal' => 'My plans', 'skillsacademic' => 'Other section',
+        ]);
+        $ids = [];
+        foreach (['First', 'Second', 'Private'] as $index => $name) {
+            $ids[] = $DB->insert_record('block_exaportresume_employ', [
+                'resume_id' => $resumeid, 'sorting' => $index, 'startdate' => '2025', 'employer' => $name,
+                'jobtitle' => 'R&D', 'positiondescription' => '<b>Research</b><script>bad()</script>',
+            ]);
+        }
+        get_file_storage()->create_file_from_string([
+            'contextid' => \context_user::instance($this->owner->id)->id, 'component' => 'block_exaport',
+            'filearea' => 'resume_employ', 'itemid' => $ids[0], 'filepath' => '/', 'filename' => 'work.pdf',
+        ], 'Attachment');
+        $cv = new \block_exaport\output\collection_cv($this->owner->id, 'id/' . $this->owner->id . '-' . $viewid);
+        $single = (object)['type' => 'cv_information', 'resume_itemtype' => 'employ', 'itemid' => $ids[0]];
+        $html = $cv->render($single);
+        $this->assertStringContainsString('R&amp;D', $html);
+        $this->assertStringContainsString('<b>Research</b>', $html);
+        $this->assertStringNotContainsString('<script', $html);
+        $this->assertStringNotContainsString('work.pdf', $html);
+        $group = (object)['viewid' => $viewid, 'type' => 'cv_group', 'resume_itemtype' => 'employ',
+            'resume_withfiles' => 1, 'text' => $ids[1] . ',0,' . $ids[0], 'positionx' => 1, 'positiony' => 1];
+        $id = $DB->insert_record('block_exaportviewblock', $group);
+        $grouphtml = $cv->render($group);
+        $this->assertStringContainsString($html, $grouphtml);
+        $this->assertStringContainsString('work.pdf', $grouphtml);
+        $this->assertMatchesRegularExpression('/Second.*First/s', $grouphtml);
+        $this->assertStringNotContainsString('Private', $grouphtml);
+        $blocks = block_exaport_get_view_blocks((object)['id' => $viewid, 'userid' => $this->owner->id]);
+        $this->assertSame($grouphtml, $blocks[$id]->cvhtml);
+
+        $group->resume_itemtype = 'goals';
+        $group->text = 'goalspersonal,skillsacademic,user_id';
+        $this->assertSame('My plans', $cv->render($group));
+    }
+
+    public function test_editor_preserves_revoked_page_position_without_its_contents(): void {
+        global $DB;
+        $this->setUser($this->owner);
+        $viewid = $this->create_view($this->owner);
+        $itemid = $DB->insert_record('block_exaportitem', [
+            'userid' => $this->recipient->id, 'name' => 'Private title', 'intro' => 'Private body', 'type' => 'note',
+        ]);
+        $id = $DB->insert_record('block_exaportviewblock', [
+            'type' => 'item', 'viewid' => $viewid, 'positionx' => 1, 'positiony' => 1, 'itemid' => $itemid,
+        ]);
+        $blocks = block_exaport_get_view_blocks((object)['id' => $viewid, 'userid' => $this->owner->id]);
+        $this->assertSame(1, $blocks[$id]->unshared);
+        $this->assertEquals($itemid, $blocks[$id]->itemid);
+        $this->assertStringNotContainsString('Private', json_encode($blocks));
+    }
+
+    public function test_media_frame_keeps_only_the_source_and_sizing(): void {
+        $block = (object)['contentmedia' => '<iframe src="https://player.vimeo.com/video/1" onload="bad()"></iframe>',
+            'width' => 360, 'height' => 240, 'block_title' => 'Presentation'];
+        $html = view_helper::format_media($block);
+        $this->assertStringContainsString('src="https://player.vimeo.com/video/1"', $html);
+        $this->assertStringNotContainsString('onload', $html);
+        $block->contentmedia = '<iframe src="javascript:bad()"></iframe>';
+        $this->assertSame('', view_helper::format_media($block));
+    }
+
     public function test_view_url_rewrite_skips_unsaved_collection(): void {
         global $CFG, $DB;
 

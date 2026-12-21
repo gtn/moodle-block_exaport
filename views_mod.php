@@ -55,13 +55,9 @@ block_exaport_add_iconpack(true);
 // Include JS script.
 $PAGE->requires->js_call_amd('block_exaport/views', 'initialise', [context_system::instance()->id]);
 $PAGE->requires->js_call_amd('block_exaport/sharing_form', 'init', ['views_mod']);
-// $config = ['paths' => ['block_exaport/popover' => $CFG->wwwroot.'/blocks/exaport/javascript/popover.min']];
-// $requirejs = 'require.config(' . json_encode($config) . ')';
-// $PAGE->requires->js_amd_inline($requirejs);
 $PAGE->requires->js(new moodle_url($CFG->wwwroot . '/blocks/exaport/javascript/popover.min.js'), false);
 $PAGE->requires->js('/blocks/exaport/javascript/popper.min.js', true);
 $PAGE->requires->js('/blocks/exaport/javascript/tippy-bundle.umd.js', true);
-// $PAGE->requires->js_call_amd('block_exaport/config', 'initialise');
 $PAGE->requires->css('/blocks/exaport/css/preloadinator.css', true);
 
 if ($id) {
@@ -263,8 +259,6 @@ class block_exaport_view_edit_form extends block_exaport_moodleform {
             case "content" :
                 $mform->addElement('hidden', 'blocks');
                 $mform->setType('blocks', PARAM_RAW);
-                $mform->addElement('hidden', 'resume');
-                $mform->setType('resume', PARAM_RAW);
                 break;
             case "share" :
                 if (block_exaport_externaccess_enabled()) {
@@ -571,27 +565,14 @@ switch ($action) {
         print_error("unknownaction", "block_exaport");
 }
 
-if ($view) {
+if ($type === 'content') {
     $postview->blocks = json_encode(block_exaport_get_view_blocks($view));
-    require_once(__DIR__ . '/lib/resumelib.php');
-    $resumedata = block_exaport_get_resume_params($USER->id, true);
-    $resumedata->cover = file_rewrite_pluginfile_urls($resumedata->cover, 'pluginfile.php',
-        context_user::instance($USER->id)->id, 'block_exaport', 'resume_editor_cover', $resumedata->id);
-    $postview->resume = json_encode($resumedata);
-}
-
-$tinylibpath = $CFG->libdir . '/editor/tinymce/lib.php';
-if (file_exists($tinylibpath)) {
-    require_once($tinylibpath);
-    $tinymce = new tinymce_texteditor();
-} else {
-    // for Moodle 4.2 >
-    $tinylibpath = $CFG->libdir . '/editor/tiny/lib.php';
-    require_once($tinylibpath);
-    $tinymce = new tiny_texteditor();
 }
 
 $PAGE->requires->css('/blocks/exaport/css/blocks.css');
+if ($type === 'content') {
+    $PAGE->requires->css('/blocks/exaport/css/shared_view.css');
+}
 
 block_exaport_print_header('views', $type);
 
@@ -609,12 +590,8 @@ $translations = array(
     'internalaccessgroups', 'grouptitle', 'membercount', 'nogroupsfound',
     'view_specialitem_headline', 'view_specialitem_headline_defaulttext', 'view_specialitem_text', 'view_specialitem_media',
     'view_specialitem_badge', 'view_specialitem_text_defaulttext',
-    'viewitem', 'comments', 'category', 'link', 'type', 'personalinformation',
-    'cvinformation', 'cvgroup', 'cofigureblock_cvinfo_education_history', 'cofigureblock_cvinfo_employment_history',
-    'cofigureblock_cvinfo_certif', 'cofigureblock_cvinfo_public', 'cofigureblock_cvinfo_mbrship',
-    'cofigureblock_cvinfo_goals', 'cofigureblock_cvinfo_skills', 'cofigureblock_cvinfo_interests', 'cofigureblock_cvinfo_cover',
-    'resume_goalspersonal', 'resume_goalsacademic', 'resume_goalscareers',
-    'resume_skillspersonal', 'resume_skillsacademic', 'resume_skillscareers',
+    'viewitem', 'edit', 'category', 'personalinformation',
+    'cvinformation', 'cvgroup',
     'delete', 'viewand',
     'file', 'note', 'link',
     'internalaccess', 'externalaccess', 'internalaccessall', 'internalaccessusers', 'view_sharing_noaccess', 'sharejs',
@@ -632,116 +609,19 @@ foreach ($translations as $key => &$value) {
 }
 unset($value);
 
-$portfolioitems = array();
-if ($view->id) {
-    $portfolioitems = block_exaport_get_portfolio_items();
-    // Add potential sometime shared items (there is in {block_exaportviewblock} but now is NOT shared).
-    $addwhere = '';
-    if (isset($portfolioitems) && count($portfolioitems) > 0) {
-        $addwhere .= ' AND i.id NOT IN (' . implode(',', array_keys($portfolioitems)) . ') ';
-    }
-    $query = " SELECT b.* " .
-        " FROM {block_exaportviewblock} b, {block_exaportitem} i" .
-        " WHERE b.viewid = ? AND b.itemid = i.id AND i.userid <> ? " .
-        $addwhere .
-        " ORDER BY b.positionx, b.positiony ";
-    $allpotentialitems = $DB->get_records_sql($query, array($view->id, $USER->id));
-    $portfolioshareditems = array();
-    $allpotentialitemsids = array();
-    foreach ($allpotentialitems as $item) {
-        $allpotentialitemsids[] = $item->itemid;
-        // if (!array_key_exists($item->itemid, $portfolioitems)) {
-        // $portfolioitems = $portfolioitems + block_exaport_get_portfolio_items(0, $item->itemid);
-        // }
-    }
-    if (count($allpotentialitemsids) > 0) {
-        $portfolioitems = $portfolioitems + block_exaport_get_portfolio_items(0, $allpotentialitemsids);
-    }
-}
+echo html_writer::script(\core\output\js_writer::function_call('ExabisEportfolio.setTranslations', [$translations]));
 
-// add resume items
-$resumeitems = block_exaport_get_resume_params($USER->id, true);
-// convert editors images:
-// cover
-$resumeitems->cover = file_rewrite_pluginfile_urls(@$resumeitems->cover, 'pluginfile.php',
-    context_user::instance($USER->id)->id, 'block_exaport', 'resume_editor_cover', @$resumeitems->id);
-$resumeitems->cover = block_exaport_add_view_access_parameter_to_url(@$resumeitems->cover, $view, ['src']);
-// goals
-$resumeitems->goalspersonal = file_rewrite_pluginfile_urls(@$resumeitems->goalspersonal, 'pluginfile.php',
-    context_user::instance($USER->id)->id, 'block_exaport', 'resume_editor_goalspersonal', @$resumeitems->id);
-$resumeitems->goalspersonal = block_exaport_add_view_access_parameter_to_url(@$resumeitems->goalspersonal, $view, ['src']);
-$resumeitems->goalsacademic = file_rewrite_pluginfile_urls(@$resumeitems->goalsacademic, 'pluginfile.php',
-    context_user::instance($USER->id)->id, 'block_exaport', 'resume_editor_goalsacademic', @$resumeitems->id);
-$resumeitems->goalsacademic = block_exaport_add_view_access_parameter_to_url(@$resumeitems->goalsacademic, $view, ['src']);
-$resumeitems->goalscareers = file_rewrite_pluginfile_urls(@$resumeitems->goalscareers, 'pluginfile.php',
-    context_user::instance($USER->id)->id, 'block_exaport', 'resume_editor_goalscareers', @$resumeitems->id);
-$resumeitems->goalscareers = block_exaport_add_view_access_parameter_to_url(@$resumeitems->goalscareers, $view, ['src']);
-// skills
-$resumeitems->skillspersonal = file_rewrite_pluginfile_urls(@$resumeitems->skillspersonal, 'pluginfile.php',
-    context_user::instance($USER->id)->id, 'block_exaport', 'resume_editor_skillspersonal', @$resumeitems->id);
-$resumeitems->skillspersonal = block_exaport_add_view_access_parameter_to_url(@$resumeitems->skillspersonal, $view, ['src']);
-$resumeitems->skillsacademic = file_rewrite_pluginfile_urls(@$resumeitems->skillsacademic, 'pluginfile.php',
-    context_user::instance($USER->id)->id, 'block_exaport', 'resume_editor_skillsacademic', @$resumeitems->id);
-$resumeitems->skillsacademic = block_exaport_add_view_access_parameter_to_url(@$resumeitems->skillsacademic, $view, ['src']);
-$resumeitems->skillscareers = file_rewrite_pluginfile_urls(@$resumeitems->skillscareers, 'pluginfile.php',
-    context_user::instance($USER->id)->id, 'block_exaport', 'resume_editor_skillscareers', @$resumeitems->id);
-$resumeitems->skillscareers = block_exaport_add_view_access_parameter_to_url(@$resumeitems->skillscareers, $view, ['src']);
-// interests
-$resumeitems->interests = file_rewrite_pluginfile_urls(@$resumeitems->interests, 'pluginfile.php',
-    context_user::instance($USER->id)->id, 'block_exaport', 'resume_editor_interests', @$resumeitems->id);
-$resumeitems->interests = block_exaport_add_view_access_parameter_to_url(@$resumeitems->interests, $view, ['src']);
-?>
-    <script type="text/javascript">
-
-        var resumeItems = <?php echo json_encode($resumeitems); ?>;
-        ExabisEportfolio.setTranslations(<?php echo json_encode($translations); ?>);
-
-    </script>
-<?php
-
-$rev = theme_get_revision();
-echo "<!--[if IE]> <style> #link_thumbnail{ zoom: 0.2; } </style> <![endif]--> ";
 switch ($type) {
-    case 'content' :
-        ?>
-        <script type="text/javascript">
-            //<![CDATA[
-            M.yui.add_module({
-                "editor_tinymce": {
-                    "name": "editor_tinymce",
-                    "fullpath": "<?php echo $CFG->wwwroot;?>/lib/javascript.php/<?php echo $rev;?>/lib/editor/tinymce/module.js",
-                    "requires": []
-                }
-            });
-            //]]>
-        </script>
-        <script type="text/javascript"
-                src="<?php echo $CFG->wwwroot; ?>/lib/editor/tinymce/tiny_mce/<?php echo $tinymce->version; ?>/tiny_mce.js"></script>
-
-        <?php
+    case 'content':
         echo '<div class="view-additional-help">';
         echo text_to_html(get_string('createpage', 'block_exaport'));
         // help information
         echo '<a href="#more_viewcontent_info" data-toggle="showmore" class="view-additional-help">' . get_string('moreinfolink', 'block_exaport') . '</a>';
         echo '<div id="more_viewcontent_info" style="display: none;">' . get_string('create_view_content_help_text', 'block_exaport') . '</div>';
-        // help popup (changed to info by "show more info" text)
-        /*echo '
-            &nbsp;&nbsp;<a class="" data-modal="alert" data-modal-title-str=\'["create_view_content_help_title", "block_exaport"]\'
-data-modal-content-str=\'["create_view_content_help_text", "block_exaport"]\' href="#"><img src="'.$OUTPUT->image_url('help', 'block_exaport').'" class="icon" alt="" /></a>
-        ';*/
         echo '</div>';
         // View data form.
         echo '<div id="blocktype-list">';
 
-        // Preview button.
-        echo '<div style="float: right;">
-            <a target="_blank"
-                title="' . block_exaport_get_string('view_preview_help_title') . '"
-                id="preview_link"
-                data-help="' . block_exaport_get_string('view_preview_help') . '"
-                href="' . s($CFG->wwwroot . '/blocks/exaport/shared_view.php?courseid=' . $courseid . '&access=id/' . $USER->id . '-' . $view->id) . '">'
-            . block_exaport_fontawesome_icon('eye', 'regular', 3, ['fa-border'], [], [], '', [], [], [], ['exaport-view-block-view-icon'])
-            . '</a></div>';
         $profileurl = new moodle_url('/user/profile.php');
         $cvurl = new moodle_url('/blocks/exaport/resume.php', ['courseid' => $courseid]);
         $itemsurl = new moodle_url('/blocks/exaport/view_items.php', ['courseid' => $courseid]);
@@ -750,7 +630,7 @@ data-modal-content-str=\'["create_view_content_help_text", "block_exaport"]\' hr
             id="personal_information_adder"
             data-help="' . block_exaport_get_string('personalinformation_help', $profileurl->out()) . '">
         <div class="blocktype" style="position: relative;"><a href="#">'
-            . block_exaport_fontawesome_icon('id-card', 'regular', 3, ['fa-border'], [], [], '', [], [], [], ['exaport-view-block-adder-icon'])
+            . block_exaport_fontawesome_icon('id-card', 'regular', null, iconContainerClasses: ['exaport-view-block-adder-icon'])
             //            .'<img width="73" height="61" alt="Preview" src="'.$CFG->wwwroot.'/blocks/exaport/pix/personal_info.png" />'
             . '<h4 class="blocktype-title js-hidden">' . block_exaport_get_string('personalinformation') . '</h4>
             <div class="blocktype-description js-hidden">' . block_exaport_get_string('personalinformation') . '</div>
@@ -760,7 +640,7 @@ data-modal-content-str=\'["create_view_content_help_text", "block_exaport"]\' hr
         id="cv_information_adder"
         data-help="' . block_exaport_get_string('cvinformation_help', $cvurl->out()) . '" >
         <div class="blocktype" style="position: relative;"><a href="#">'
-            . block_exaport_fontawesome_icon('address-book', 'regular', 3, ['fa-border'], [], [], '', [], [], [], ['exaport-view-block-adder-icon'])
+            . block_exaport_fontawesome_icon('address-book', 'regular', null, iconContainerClasses: ['exaport-view-block-adder-icon'])
             //            .'<img width="73" height="61" alt="Preview" src="'.$CFG->wwwroot.'/blocks/exaport/pix/cv_info.png" />'
             . '<h4 class="blocktype-title js-hidden">' . block_exaport_get_string('cvinformation') . '</h4>
             <div class="blocktype-description js-hidden">' . block_exaport_get_string('cvinformation') . '</div>
@@ -772,7 +652,7 @@ data-modal-content-str=\'["create_view_content_help_text", "block_exaport"]\' hr
         id="item_adder"
         data-help="' . block_exaport_get_string('items_help', $itemsurl->out()) . '" >
         <div class="blocktype" style="position: relative;"><a href="#">'
-            . block_exaport_fontawesome_icon('clone', 'regular', 3, ['fa-border'], [], [], '', [], [], [], ['exaport-view-block-adder-icon'])
+            . block_exaport_fontawesome_icon('clone', 'regular', null, iconContainerClasses: ['exaport-view-block-adder-icon'])
             //            .'<img width="73" height="61" alt="Preview" src="'.$CFG->wwwroot.'/blocks/exaport/pix/lists.png" />'
             . '<h4 class="blocktype-title js-hidden">' . get_string('items', 'block_exaport') . '</h4>
             <div class="blocktype-description js-hidden">' . get_string('selectitems', 'block_exaport') . '</div>
@@ -782,7 +662,7 @@ data-modal-content-str=\'["create_view_content_help_text", "block_exaport"]\' hr
         id="media_adder"
         data-help="' . block_exaport_get_string('media_help') . '" >
         <div class="blocktype" style="position: relative;"><a href="#">'
-            . block_exaport_fontawesome_icon('photo-film', 'solid', 3, ['fa-border'], [], [], '', [], [], [], ['exaport-view-block-adder-icon'])
+            . block_exaport_fontawesome_icon('photo-film', 'solid', null, iconContainerClasses: ['exaport-view-block-adder-icon'])
             //            .'<img width="73" height="61" alt="Preview" src="'.$CFG->wwwroot.'/blocks/exaport/pix/media.png" />'
             . '<h4 class="blocktype-title js-hidden">' . block_exaport_get_string('media') . '</h4>
             <div class="blocktype-description js-hidden">' . block_exaport_get_string('selectitems') . '</div>
@@ -795,7 +675,7 @@ data-modal-content-str=\'["create_view_content_help_text", "block_exaport"]\' hr
         id="badges_adder"
         data-help="' . block_exaport_get_string('badges_help', $badgesurl) . '" >
         <div class="blocktype" style="position: relative;"><a href="#">'
-                . block_exaport_fontawesome_icon('award', 'solid', 3, ['fa-border'], [], [], '', [], [], [], ['exaport-view-block-adder-icon'])
+                . block_exaport_fontawesome_icon('award', 'solid', null, iconContainerClasses: ['exaport-view-block-adder-icon'])
                 //            .'<img width="73" height="61" alt="Preview" src="'.$CFG->wwwroot.'/blocks/exaport/pix/badges.png" />'
                 . '<h4 class="blocktype-title js-hidden">' . get_string('badges', 'badges') . '</h4>
             <div class="blocktype-description js-hidden">' . get_string('selectitems', 'block_exaport') . '</div>
@@ -804,13 +684,22 @@ data-modal-content-str=\'["create_view_content_help_text", "block_exaport"]\' hr
         }
 
         echo '</ul>';
+
+        // Preview button.
+        echo '<a target="_blank"
+                title="' . block_exaport_get_string('view_preview_help_title') . '"
+                id="preview_link"
+                data-help="' . block_exaport_get_string('view_preview_help') . '"
+                href="' . s($CFG->wwwroot . '/blocks/exaport/shared_view.php?courseid=' . $courseid . '&access=id/' . $USER->id . '-' . $view->id) . '">'
+            . block_exaport_fontawesome_icon('eye', 'regular', null, iconContainerClasses: ['exaport-view-block-view-icon'])
+            . '</a>';
         echo '</div>';
 
-        // Default layout.
-        if (!isset($view->layout) || $view->layout == 0) {
-            $view->layout = 2;
-        }
-        echo $PAGE->get_renderer('block_exaport')->view_content_canvas((int)$view->layout);
+        echo $PAGE->get_renderer('block_exaport')->view_content_canvas(
+            \block_exaport\view_layout::for_display((int)$view->layout),
+            title: format_string($view->name ?? '', true, ['context' => $context]),
+            description: view_helper::format_description($view)
+        );
 
         break;
 

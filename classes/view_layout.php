@@ -63,4 +63,14 @@ final class view_layout {
             return 2;
         }
     }
+
+    /**
+     * Return the relative widths of the columns in a supported layout.
+     *
+     * @param int $layout Layout ID
+     * @return int[] Width weights in Collection reading order.
+     */
+    public static function column_weights(int $layout): array {
+        return array_map('intval', explode('-', self::GROUPS[self::columns($layout)][$layout]));
+    }
 }

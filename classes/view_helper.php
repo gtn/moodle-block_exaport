@@ -29,6 +29,25 @@ defined('MOODLE_INTERNAL') || die();
  */
 class view_helper {
 
+    /** Rebuild legacy media frames from their URL and dimensions, without copying arbitrary HTML attributes. */
+    public static function format_media(\stdClass $block): string {
+        $media = $block->contentmedia ?? '';
+        if (stripos($media, '<iframe') === false) {
+            return format_text($media, FORMAT_HTML);
+        }
+        $frame = editor_files::body($media)->getElementsByTagName('iframe')->item(0);
+        $url = $frame?->getAttribute('src') ?? '';
+        if (!preg_match('~^https?://~i', $url) || !filter_var($url, FILTER_VALIDATE_URL)) {
+            return '';
+        }
+        return \html_writer::tag('iframe', '', [
+            'src' => $url,
+            'width' => (int)($block->width ?: $frame->getAttribute('width')),
+            'height' => (int)($block->height ?: $frame->getAttribute('height')),
+            'title' => htmlspecialchars_decode($block->block_title ?? '', ENT_QUOTES),
+        ]);
+    }
+
     /**
      * Format the description for the editor, lists, Collection reader and both PDF outputs.
      *

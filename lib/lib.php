@@ -20,6 +20,7 @@ defined('MOODLE_INTERNAL') || die();
 use block_exaport\globals as g;
 use block_exaport\item_category_helper;
 use block_exaport\local\editor_files;
+use block_exaport\output\collection_cv;
 use core_privacy\local\request\transform;
 use function block_exaport\common\print_error;
 
@@ -1739,7 +1740,7 @@ function block_exaport_get_view_blocks($view) {
               FROM {block_exaportviewblock} b
          LEFT JOIN {block_exaportitem} i ON i.id = b.itemid
               WHERE b.viewid = ?
-              ORDER BY b.positionx, b.positiony";
+              ORDER BY b.positionx, b.positiony, b.id";
 
     $allblocks = $DB->get_records_sql($query, array($view->id));
     $blocks = array();
@@ -1747,15 +1748,11 @@ function block_exaport_get_view_blocks($view) {
     foreach ($allblocks as $block) {
         if ($block->type == 'item') {
             if (!isset($portfolioitems[$block->itemid])) {
-                // Could be shared sometime (because found in block_exaportviewblock with viewid).
-                if (!$potentialitem = $DB->get_record("block_exaportitem", array('id' => $block->itemid))) {
-                    // Item not found.
-                    continue;
-                } else {
-                    $items = block_exaport_get_portfolio_items(0, $block->itemid);
-                    $portfolioitems[$block->itemid] = $items[$block->itemid];
-                    $block->unshared = 1;
-                }
+                // Preserve the slot for a revoked Page without loading the other owner's private content.
+                $block->unshared = 1;
+                $block->item = (object)['id' => $block->itemid, 'name' => get_string('viewitem', 'block_exaport')];
+                $blocks[$block->id] = $block;
+                continue;
             }
             if (!$block->width) {
                 $block->width = 320;
@@ -1783,10 +1780,9 @@ function block_exaport_get_view_blocks($view) {
                 );
                 // Keep structured content independent of the parent description, which the
                 // editor suppresses when competences are displayed. Reuse the read-only renderer.
-                $contentdata = $contentrenderable->export_for_template($OUTPUT);
                 $portfolioitems[$block->itemid]->contenthtml = $OUTPUT->render_from_template(
                     'block_exaport/item_content_blocks',
-                    $contentdata
+                    ['embedded' => true] + $contentrenderable->export_for_template($OUTPUT)
                 );
             }
             $block->item = $portfolioitems[$block->itemid];
@@ -1813,9 +1809,14 @@ function block_exaport_get_view_blocks($view) {
                     'badges', 'badgeimage', $badge->id, '/', 'f1', false);
             }
 
+            $badge->description = format_text($badge->description, FORMAT_HTML);
             $block->badge = $badge;
-        } else if ($block->type == 'cv_information') {
-            // Nothing to do here
+        } else if ($block->type === 'media') {
+            $block->print_media = \block_exaport\view_helper::format_media($block);
+        } else if ($block->type === 'cv_information' || $block->type === 'cv_group') {
+            $cv ??= new collection_cv($userid, 'id/' . $userid . '-' . $view->id);
+            $block->cvtitle = collection_cv::title($block->resume_itemtype ?? '');
+            $block->cvhtml = $cv->render($block);
         } else {
             $block->print_text = file_rewrite_pluginfile_urls($block->text, 'draftfile.php',
                 context_user::instance($USER->id)->id, 'user', 'draft', (@$view->draft_itemid ?: 0));

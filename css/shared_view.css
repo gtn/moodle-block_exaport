@@ -1,23 +1,84 @@
-#exaport #view .view-column {
-    padding-left: 10px;
+.exaport-collection {
+    --exaport-accent: var(--bs-primary, var(--primary, #0f6cbf));
+    --exaport-divider: 1px solid var(--bs-border-color, #e1e6eb);
+    container-type: inline-size;
+    border: 1px solid var(--bs-border-color, #cfd7e0);
+    border-radius: var(--bs-border-radius-lg, .75rem);
 }
 
-#exaport #view .view-column-1 {
-    padding-left: 0;
+.exaport-collection > .exaport-collection-heading {
+    padding: .875rem 1.125rem;
+    background: var(--bs-tertiary-bg, #f7f9fb);
+    border-bottom: var(--exaport-divider);
+    border-top-left-radius: inherit;
+    border-top-right-radius: inherit;
 }
 
-#exaport #view .view-personal-information {
-    border: 1px solid #ddd;
-    padding: 4px 8px;
-    margin-bottom: 10px;
-    overflow: hidden;
+#exaport #view.exaport-collection {
+    margin-top: 1.5rem;
 }
 
-#exaport #view .view-cv-information {
-    border: 1px solid #ddd;
-    padding: 4px 8px;
-    margin-bottom: 10px;
-    overflow: hidden;
+#exaport #view > .exaport-collection-heading {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .75rem;
+}
+
+#exaport .exaport-collection-intro {
+    flex: 1 1 12rem;
+    min-width: 0;
+}
+
+#exaport .exaport-collection-description {
+    overflow: auto;
+}
+
+#exaport .exaport-collection-description > :last-child {
+    margin-bottom: 0;
+}
+
+#exaport .exaport-collection .table_layout {
+    display: grid;
+    grid-template-columns: var(--exaport-columns);
+}
+
+#exaport .exaport-collection .view-column {
+    min-width: 0;
+    padding: 1rem min(5%, 1.125rem) .375rem;
+    hyphens: auto;
+    overflow-wrap: anywhere;
+}
+
+#exaport .view-column + .view-column {
+    border-inline-start: var(--exaport-divider);
+}
+
+@container (max-width: 46rem) {
+    #exaport .exaport-collection .table_layout {
+        grid-template-columns: 1fr;
+    }
+
+    #exaport #view .view-column:empty {
+        display: none;
+    }
+
+    #exaport .view-column + .view-column {
+        border-inline-start: 0;
+    }
+
+    #exaport .portfolioDesignBlocks + .portfolioDesignBlocks,
+    #exaport #view .view-column:not(:empty) ~ .view-column {
+        border-top: var(--exaport-divider);
+    }
+}
+
+#exaport .exaport-collection :is(.view-item, .view-text, .view-personal-information, .view-cv-information) {
+    border: 1px solid var(--bs-border-color, #dee2e6);
+    border-radius: var(--bs-border-radius, .5rem);
+    padding: 1rem;
+    margin-bottom: 1rem;
+    overflow: auto;
 }
 
 #exaport #view .view-cv-information .edu_qualdescription,
@@ -27,226 +88,97 @@
     display: block;
 }
 
-#exaport #view .view-header {
-    padding: 14px 8px 3px 8px;
-    margin: 0 0 10px 0;
+#exaport .exaport-collection .header,
+#exaport .exaport-collection .view-item-header {
+    font-size: 1.125em;
+    font-weight: 600;
+    line-height: 1.35;
 }
 
-#exaport #view .view-text {
-    border: 1px solid #ddd;
-    padding: 4px 8px;
-    margin-bottom: 10px;
+#exaport .exaport-collection .header:not(:empty) {
+    margin-bottom: .75rem;
+}
+
+#exaport .exaport-collection .view-header {
+    font-size: 1.25rem;
+    border-inline-start: .2rem solid var(--exaport-accent);
+    padding-inline-start: .65rem;
+}
+
+#exaport #view .view-text > :last-child,
+#exaport #view .view-text > :last-child > :last-child {
+    margin-bottom: 0;
 }
 
 #exaport #view .view-item {
-    border: 1px solid #ddd;
-    padding: 4px 8px;
-    margin-bottom: 10px;
-    display: block;
     cursor: pointer;
-    overflow: hidden;
-    color: #000;
-    text-decoration: none;
 }
 
-#exaport #view .view-item:hover {
-    background: #eee;
-}
-
-#exaport #view .view-item-header {
-    background: url(../pix/bookmarksnotes.png) 0 2px no-repeat;
-    padding-left: 20px;
-    display: block;
-}
-
-#exaport #view .view-item-type-file .view-item-header {
-    background-image: url(../pix/bookmarksfiles.png);
-}
-
-#exaport #view .view-item-type-link .view-item-header {
-    background-image: url(../pix/bookmarkslinks.png);
+#exaport #view .view-item:hover,
+#exaport #view .view-item:focus-within {
+    border-color: var(--exaport-accent);
 }
 
 #exaport #view .view-item-text {
-    padding: 4px 0 0 0;
-    display: block;
+    margin-top: .75rem;
 }
 
-#exaport #view .view-item-link {
-    display: block;
-    padding: 4px 8px;
-    text-align: right;
-    font-size: 12px;
-    clear: both;
-}
-
-#exaport #view .view-item:hover .view-item-link {
+#exaport #view .view-item:hover .view-item-link a {
     text-decoration: underline;
 }
 
-#exaport #view .view-item-image {
-    float: right;
-    position: relative;
+/* The Page already provides the frame for its embedded content. */
+#exaport .exaport-collection .exaport-item-content-section {
+    margin-top: .75rem;
+    padding: 0;
+    border: 0;
 }
 
-#exaport #view .view-item-image img {
-    max-width: 100px;
-    max-height: 100px;
+/* Remove the shared template's Bootstrap separators at the edges of a Page. */
+#exaport .exaport-collection .exaport-item-content-rows {
+    border-top: 0 !important;
 }
 
-#exaport #view .view-item-image img.s75 {
-    max-width: 75px;
-    max-height: 75px;
+#exaport .exaport-collection .exaport-item-content-row:first-child {
+    padding-top: 0 !important;
 }
 
-#exaport #view .view-item-image img.s50 {
-    max-width: 50px;
-    max-height: 50px;
+#exaport .exaport-collection .exaport-item-content-row:last-child {
+    padding-bottom: 0 !important;
+    border-bottom: 0 !important;
 }
 
-#exaport #view .view-item-image img.s40 {
-    max-width: 40px;
-    max-height: 40px;
+#exaport .exaport-collection .exaport-item-content-preview > :last-child {
+    margin-bottom: 0;
 }
 
-#exaport #view .view-item-image img.s35 {
-    max-width: 35px;
-    max-height: 35px;
+#exaport .exaport-collection .exaport-item-content-icon {
+    display: none;
 }
 
-#exaport #view .view-item-image img.s30 {
-    max-width: 30px;
-    max-height: 30px;
+#exaport .exaport-collection .exaport-item-content-row .gap-2,
+#exaport .exaport-collection .exaport-item-content-files {
+    gap: .5rem;
 }
 
-/* layouts */
-#exaport .table_layout {
-    width: 100%;
+#exaport .exaport-collection .exaport-item-content-file,
+#exaport .exaport-collection .exaport-item-content-row > .flex-grow-1 {
+    min-width: 0;
+    max-width: 100%;
 }
 
-#exaport .table_layout td {
-    vertical-align: top;
+#exaport .exaport-collection .exaport-item-content-thumbnail {
+    width: auto;
+    height: auto;
+    max-height: 20rem;
+    object-fit: contain;
+    border-radius: var(--bs-border-radius, .5rem);
 }
 
-#exaport .layout1 td {
-    width: 100%;
-}
-
-#exaport .layout2 td {
-    width: 50%;
-}
-
-#exaport .layout3 .td1 {
-    width: 67%;
-}
-
-#exaport .layout4 .td1 {
-    width: 33%;
-}
-
-#exaport .layout5 td {
-    width: 33%;
-}
-
-#exaport .layout6 .td1, #exaport .layout6 .td3 {
-    width: 25%;
-}
-
-#exaport .layout7 .td1, #exaport .layout7 .td3 {
-    width: 15%;
-}
-
-#exaport .layout8 td {
-    width: 25%;
-}
-
-#exaport .layout9 .td1, #exaport .layout9 .td4 {
-    width: 20%;
-}
-
-#exaport .layout9 .td2, #exaport .layout9 .td3 {
-    width: 30%;
-}
-
-#exaport .layout10 td {
-    width: 20%;
-}
-
-#exaport #view .view-text {
-    overflow: hidden;
+#exaport .exaport-collection :is(img, video, audio, iframe) {
+    max-width: 100%;
 }
 
 #exaport .resume_attachments li {
     list-style: none;
 }
-
-#exaport .view-group {
-    margin-bottom: 5px;
-}
-
-#exaport .view-group .view-group-content {
-    display: none;
-}
-
-#exaport .view-group-open .view-group-content {
-    display: block;
-    margin-bottom: 25px;
-}
-
-#exaport .view-group-header {
-    text-align: left;
-    padding: 5px;
-    padding-left: 25px;
-    cursor: pointer;
-    background: url('../pix/group_closed.png') no-repeat 10px;
-}
-
-#exaport .view-group-open .view-group-header {
-    background: url('../pix/group_open.png') no-repeat 10px;
-}
-
-#exaport .view-group-pic img {
-    vertical-align: middle;
-}
-
-#exaport .view-group-title {
-    padding-left: 30px;
-    background: url('../pix/group_closed.png') no-repeat 15px 5px;
-}
-
-#exaport .view-group-open .view-group-title {
-    background-image: url('../pix/group_open.png');
-}
-
-#pdfDownloader {
-    border-top: 1px solid #dee2e6;
-}
-
-#pdfDownloader #fitem_id_fontuploader_toggler .felement {
-    padding-left: 25px;
-    cursor: pointer;
-    background: url('../pix/group_closed.png') no-repeat 10px;
-}
-
-#pdfDownloader #fitem_id_fontuploader_toggler .felement[data-shown="1"] {
-    background: url('../pix/group_open.png') no-repeat 10px;
-}
-
-#pdfDownloader .uploadFont-container {
-    display: none;
-}
-
-#pdfDownloader fieldset {
-    border-bottom: none;
-}
-
-#pdfDownloader #fitem_id_fontuploader_description {
-    margin-bottom: 0;
-}
-
-#pdfDownloader #fitem_id_fontuploader_description .alert {
-    margin-top: 0;
-    margin-bottom: 0;
-    padding: 0;
-}
-
