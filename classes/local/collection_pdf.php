@@ -157,6 +157,8 @@ final class collection_pdf {
         $margins = $this->pdf->getMargins();
         $width = $this->pdf->getPageWidth() - $margins['left'] - $margins['right'];
         $inset = min(4, $width * 0.02);
+        // The owner's photo is authorised for this viewer only. Keep the supplied badge images between calls.
+        $images = $this->images;
         $cover = html_writer::tag('h1', $title) . $this->metadata($owner) . $description;
         $document = [
             'headerhtml' => $this->prepare_html($cover, $width - 4 * $inset),
@@ -181,6 +183,7 @@ final class collection_pdf {
             $document['columns'][] = ['width' => $columnwidth, 'padding' => $padding, 'blocks' => $sections];
         }
         $document['externalimages'] = $this->externalimages;
+        $this->images = $images;
         return $document;
     }
 
@@ -356,11 +359,12 @@ final class collection_pdf {
     private function metadata(\stdClass $owner): string {
         global $CFG;
 
-        if (!$this->settings['showmetadata']) {
+        if (!$this->settings['showmetadata'] && empty($owner->picture)) {
             return '';
         }
 
-        $requested = ['fullname', 'email', 'phone1', 'phone2', 'profileimageurl'];
+        $requested = $this->settings['showmetadata'] ? ['fullname', 'email', 'phone1', 'phone2', 'profileimageurl']
+            : ['profileimageurl'];
         if (method_exists(\core\user::class, 'get_user_details')) {
             $details = \core\user::get_user_details($owner, null, $requested);
         } else {
@@ -376,9 +380,9 @@ final class collection_pdf {
             }
         }
 
-        // Moodle supplies a profile URL only if permitted. Use the same policy as its icon handler.
+        // Personal Information blocks use the owner's Moodle photo independently of the header setting.
         $picture = '';
-        if ($this->settings['showuserpicture'] && !empty($details['profileimageurl']) && $owner->picture
+        if (!empty($details['profileimageurl']) && $owner->picture
                 && \core\output\user_picture::allow_view((int)$owner->id)) {
             $context = \context_user::instance($owner->id);
             $fs = get_file_storage();
@@ -387,7 +391,9 @@ final class collection_pdf {
             if ($file) {
                 $url = $details['profileimageurl'];
                 $this->images[$url] = $file;
-                $picture = html_writer::empty_tag('img', ['src' => $url, 'alt' => '']);
+                if ($this->settings['showuserpicture']) {
+                    $picture = html_writer::empty_tag('img', ['src' => $url, 'alt' => '']);
+                }
             }
         }
 

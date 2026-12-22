@@ -235,6 +235,36 @@ final class pdf_file_access_test extends \advanced_testcase {
         $this->assertStringNotContainsString($owner->email, $document['headerhtml']);
     }
 
+    public function test_personal_information_photo_is_independent_of_the_pdf_header(): void {
+        global $PAGE;
+        $fixture = $this->fixture();
+        $owner = $fixture->owner;
+        $owner->picture = 1;
+        $this->setUser($owner);
+        get_file_storage()->create_file_from_string([
+            'contextid' => $fixture->context->id, 'component' => 'user', 'filearea' => 'icon',
+            'itemid' => 0, 'filepath' => '/', 'filename' => 'f1.png',
+        ], $fixture->png);
+
+        $picture = new \core\output\user_picture($owner);
+        $picture->size = 1;
+        $photo = \html_writer::empty_tag('img', ['src' => $picture->get_url($PAGE), 'alt' => '']);
+        $columns = [[['html' => \html_writer::div($photo, 'picture') . 'Personal Information']]];
+        foreach ([[false, false], [true, false], [true, true]] as [$showheader, $showpicture]) {
+            $settings = collection_pdf_settings::normalise(['showmetadata' => $showheader, 'showuserpicture' => $showpicture]);
+            $pdf = new collection_pdf($settings, $fixture->access);
+            $document = $pdf->prepare('Cover', '', $columns, [100], $owner);
+            $this->assertStringContainsString('data:image/', $document['columns'][0]['blocks'][0]['html']);
+            $this->assertSame($showpicture, str_contains($document['headerhtml'], 'data:image/'));
+        }
+
+        set_config('forceloginforprofileimage', 1);
+        $this->setGuestUser();
+        $document = $pdf->prepare('Cover', '', $columns, [100], $owner);
+        $this->assertStringNotContainsString('data:image/', $document['columns'][0]['blocks'][0]['html']);
+        $this->assertStringNotContainsString('data:image/', $document['headerhtml']);
+    }
+
     public function test_repository_references_are_not_embedded_in_print_html(): void {
         $fixture = $this->fixture('public');
         $this->setUser($fixture->owner);
