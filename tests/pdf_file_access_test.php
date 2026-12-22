@@ -121,7 +121,7 @@ final class pdf_file_access_test extends \advanced_testcase {
         $DB->insert_record('block_exaportviewblock', ['viewid' => $viewid, 'itemid' => $itemid, 'type' => 'item']);
         $block = block_exaport_create_content_block($itemid, $area === 'item_content_text' ? 'text' : 'file');
         $context = \context_user::instance($owner->id);
-        $image = imagecreatetruecolor(2, 2);
+        $image = imagecreatetruecolor(320, 180);
         ob_start();
         imagepng($image);
         $png = ob_get_clean();
@@ -405,6 +405,41 @@ final class pdf_file_access_test extends \advanced_testcase {
         $document = $export->prepare('Cover', '', [[['html' => $block]]], [100], $fixture->owner);
         $this->assertStringContainsString('>Cover</h1>', $document['headerhtml']);
         $this->assertSame('Divider<p>Reflection</p>', $document['columns'][0]['blocks'][0]['html']);
+    }
+
+    public function test_collection_prints_tables_and_captions_below_standalone_images(): void {
+        $fixture = $this->fixture();
+        $export = new collection_pdf(collection_pdf_settings::normalise([]), $fixture->access);
+        $image = \html_writer::empty_tag('img', ['src' => $fixture->url]);
+        $link = \html_writer::link('https://example.org/protocol', 'Sampling protocol');
+        $blocks = [
+            ['html' => '<h3>Reed beds</h3>' . $image . '<table><tr><td>West</td><td>31</td></tr></table>'],
+            ['html' => '<h3>Salt front</h3>' . $image . "\n<p>{$link}</p>"],
+            ['html' => '<h3>Tidal gate</h3>' . $image . '<div>Low tide</div>'],
+            ['html' => '<p>' . $image . '<br>Caption</p>'],
+            ['html' => 'Inline ' . $image . '<p>Next paragraph</p>'],
+        ];
+        $document = $export->prepare('Cover', '', [$blocks], [1], $fixture->owner);
+        [$table, $caption, $description, $linebreak, $inline] = array_column($document['columns'][0]['blocks'], 'html');
+        $this->assertStringContainsString('</span><br', $linebreak);
+        $this->assertStringContainsString('Inline <img ', $inline);
+
+        // A core font and an uncompressed stream let us check the printed text without a PDF parser.
+        $pdf = new \pdf();
+        $pdf->setCompression(false);
+        $pdf->SetFont('helvetica', '', 12);
+        $lineheight = $pdf->getCellHeight($pdf->getFontSize());
+        foreach ([$table, $caption, $description] as $html) {
+            $pdf->AddPage();
+            $pdf->writeHTMLCell(80, 0, 10, 20, $html, 0, 1);
+            $bottom = $pdf->getImageRBY();
+            $this->assertGreaterThan(20, $bottom, 'Missing image');
+            $this->assertGreaterThanOrEqual($lineheight, $pdf->GetY() - $bottom, 'Text overlaps the image');
+        }
+        $output = $pdf->Output('', 'S');
+        $this->assertSame(1, substr_count($output, 'West'), 'Missing table cell');
+        $this->assertSame(1, substr_count($output, 'Sampling protocol'), 'Missing caption');
+        $this->assertSame(1, substr_count($output, 'Low tide'), 'Missing description');
     }
 
     public function test_collection_document_preserves_columns_and_relative_widths(): void {

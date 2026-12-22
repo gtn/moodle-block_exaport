@@ -546,10 +546,24 @@ final class collection_pdf {
         // One scale in millimetres per pixel keeps the proportions identical in both renderers.
         $height = $this->pdf->getPageHeight() * self::MAX_IMAGE_HEIGHT_FRACTION;
         $scale = min($this->pdf->getHTMLUnitToUnits('1px'), $width / $image[0], $height / $image[1]);
-        return html_writer::empty_tag('img', [
+        $html = html_writer::empty_tag('img', [
             'src' => 'data:' . $image['mime'] . ';base64,' . base64_encode($bytes),
             'alt' => $alt,
             'style' => 'width: ' . self::mm($image[0] * $scale) . '; height: ' . self::mm($image[1] * $scale),
         ]);
+
+        // TCPDF can skip a table or print text over a bare image. Close the image's line before the next block.
+        $next = $node->nextElementSibling?->tagName;
+        $breaks = ['blockquote', 'br', 'div', 'ol', 'p', 'pre', 'table', 'ul'];
+        if (!isset(self::HEADINGS[$next]) && !in_array($next, $breaks, true)) {
+            return $html;
+        }
+        foreach ([$node->previousSibling, $node->nextSibling] as $sibling) {
+            if ($sibling instanceof DOMText && trim($sibling->data) !== '') {
+                return $html;
+            }
+        }
+        // A manual line break can be inside an existing paragraph.
+        return html_writer::tag($next === 'br' ? 'span' : 'p', $html);
     }
 }
